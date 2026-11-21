@@ -1,0 +1,382 @@
+{
+  "probe": "session-concurrency-mutex",
+  "timestamp_utc": "2026-11-21T08:04:53.059220+00:00",
+  "config": {
+    "mode": "http",
+    "backend": "deepseek",
+    "n_requests": 8,
+    "rounds": 5,
+    "session_store": "sqlite",
+    "content": "你好",
+    "python": "3.13.16",
+    "method": "预热连接 + threading.Barrier 对齐齐发，真实 HTTP"
+  },
+  "rounds": [
+    {
+      "session_id": "73e6b0fd33824045901261a04bc986bc",
+      "statuses": {
+        "200": 1,
+        "409": 7,
+        "other": 0
+      },
+      "send_skew_ms": 0.52,
+      "winner_elapsed_ms": 1814.51,
+      "history_message_count": 2,
+      "requests": [
+        {
+          "worker": 0,
+          "status": 409,
+          "elapsed_ms": 203.45,
+          "send_offset_ms": 0.32,
+          "end_offset_ms": 203.77
+        },
+        {
+          "worker": 1,
+          "status": 409,
+          "elapsed_ms": 203.7,
+          "send_offset_ms": 0.11,
+          "end_offset_ms": 203.81
+        },
+        {
+          "worker": 2,
+          "status": 409,
+          "elapsed_ms": 203.55,
+          "send_offset_ms": 0.38,
+          "end_offset_ms": 203.93
+        },
+        {
+          "worker": 3,
+          "status": 200,
+          "elapsed_ms": 1814.51,
+          "send_offset_ms": 0.2,
+          "end_offset_ms": 1814.72
+        },
+        {
+          "worker": 4,
+          "status": 409,
+          "elapsed_ms": 203.57,
+          "send_offset_ms": 0.47,
+          "end_offset_ms": 204.03
+        },
+        {
+          "worker": 5,
+          "status": 409,
+          "elapsed_ms": 203.27,
+          "send_offset_ms": 0.27,
+          "end_offset_ms": 203.54
+        },
+        {
+          "worker": 6,
+          "status": 409,
+          "elapsed_ms": 201.05,
+          "send_offset_ms": 0.0,
+          "end_offset_ms": 201.05
+        },
+        {
+          "worker": 7,
+          "status": 409,
+          "elapsed_ms": 204.09,
+          "send_offset_ms": 0.52,
+          "end_offset_ms": 204.61
+        }
+      ],
+      "verdict": "PASS",
+      "note": "",
+      "round": 1
+    },
+    {
+      "session_id": "9d9daa4fa94d4253bdb2106c0e02d45e",
+      "statuses": {
+        "200": 1,
+        "409": 7,
+        "other": 0
+      },
+      "send_skew_ms": 0.63,
+      "winner_elapsed_ms": 1409.9,
+      "history_message_count": 2,
+      "requests": [
+        {
+          "worker": 0,
+          "status": 409,
+          "elapsed_ms": 38.64,
+          "send_offset_ms": 0.51,
+          "end_offset_ms": 39.15
+        },
+        {
+          "worker": 1,
+          "status": 409,
+          "elapsed_ms": 36.72,
+          "send_offset_ms": 0.09,
+          "end_offset_ms": 36.81
+        },
+        {
+          "worker": 2,
+          "status": 409,
+          "elapsed_ms": 38.73,
+          "send_offset_ms": 0.3,
+          "end_offset_ms": 39.02
+        },
+        {
+          "worker": 3,
+          "status": 409,
+          "elapsed_ms": 36.44,
+          "send_offset_ms": 0.24,
+          "end_offset_ms": 36.68
+        },
+        {
+          "worker": 4,
+          "status": 409,
+          "elapsed_ms": 34.92,
+          "send_offset_ms": 0.18,
+          "end_offset_ms": 35.1
+        },
+        {
+          "worker": 5,
+          "status": 409,
+          "elapsed_ms": 36.63,
+          "send_offset_ms": 0.36,
+          "end_offset_ms": 36.98
+        },
+        {
+          "worker": 6,
+          "status": 409,
+          "elapsed_ms": 38.61,
+          "send_offset_ms": 0.63,
+          "end_offset_ms": 39.23
+        },
+        {
+          "worker": 7,
+          "status": 200,
+          "elapsed_ms": 1409.9,
+          "send_offset_ms": 0.0,
+          "end_offset_ms": 1409.9
+        }
+      ],
+      "verdict": "PASS",
+      "note": "",
+      "round": 2
+    },
+    {
+      "session_id": "e9874965931c450eab7ea7b6ee2e1a2b",
+      "statuses": {
+        "200": 1,
+        "409": 7,
+        "other": 0
+      },
+      "send_skew_ms": 0.8,
+      "winner_elapsed_ms": 1848.1,
+      "history_message_count": 2,
+      "requests": [
+        {
+          "worker": 0,
+          "status": 200,
+          "elapsed_ms": 1848.1,
+          "send_offset_ms": 0.1,
+          "end_offset_ms": 1848.2
+        },
+        {
+          "worker": 1,
+          "status": 409,
+          "elapsed_ms": 37.14,
+          "send_offset_ms": 0.8,
+          "end_offset_ms": 37.94
+        },
+        {
+          "worker": 2,
+          "status": 409,
+          "elapsed_ms": 38.09,
+          "send_offset_ms": 0.48,
+          "end_offset_ms": 38.57
+        },
+        {
+          "worker": 3,
+          "status": 409,
+          "elapsed_ms": 37.0,
+          "send_offset_ms": 0.72,
+          "end_offset_ms": 37.72
+        },
+        {
+          "worker": 4,
+          "status": 409,
+          "elapsed_ms": 37.55,
+          "send_offset_ms": 0.58,
+          "end_offset_ms": 38.13
+        },
+        {
+          "worker": 5,
+          "status": 409,
+          "elapsed_ms": 32.46,
+          "send_offset_ms": 0.36,
+          "end_offset_ms": 32.82
+        },
+        {
+          "worker": 6,
+          "status": 409,
+          "elapsed_ms": 32.37,
+          "send_offset_ms": 0.26,
+          "end_offset_ms": 32.63
+        },
+        {
+          "worker": 7,
+          "status": 409,
+          "elapsed_ms": 37.85,
+          "send_offset_ms": 0.0,
+          "end_offset_ms": 37.85
+        }
+      ],
+      "verdict": "PASS",
+      "note": "",
+      "round": 3
+    },
+    {
+      "session_id": "4a65a84b15604ef4accb430b064e339e",
+      "statuses": {
+        "200": 1,
+        "409": 7,
+        "other": 0
+      },
+      "send_skew_ms": 0.67,
+      "winner_elapsed_ms": 1870.32,
+      "history_message_count": 2,
+      "requests": [
+        {
+          "worker": 0,
+          "status": 409,
+          "elapsed_ms": 34.42,
+          "send_offset_ms": 0.09,
+          "end_offset_ms": 34.51
+        },
+        {
+          "worker": 1,
+          "status": 409,
+          "elapsed_ms": 34.9,
+          "send_offset_ms": 0.39,
+          "end_offset_ms": 35.29
+        },
+        {
+          "worker": 2,
+          "status": 409,
+          "elapsed_ms": 36.59,
+          "send_offset_ms": 0.3,
+          "end_offset_ms": 36.89
+        },
+        {
+          "worker": 3,
+          "status": 409,
+          "elapsed_ms": 36.02,
+          "send_offset_ms": 0.59,
+          "end_offset_ms": 36.61
+        },
+        {
+          "worker": 4,
+          "status": 409,
+          "elapsed_ms": 36.13,
+          "send_offset_ms": 0.67,
+          "end_offset_ms": 36.8
+        },
+        {
+          "worker": 5,
+          "status": 409,
+          "elapsed_ms": 34.49,
+          "send_offset_ms": 0.17,
+          "end_offset_ms": 34.67
+        },
+        {
+          "worker": 6,
+          "status": 409,
+          "elapsed_ms": 36.48,
+          "send_offset_ms": 0.24,
+          "end_offset_ms": 36.72
+        },
+        {
+          "worker": 7,
+          "status": 200,
+          "elapsed_ms": 1870.32,
+          "send_offset_ms": 0.0,
+          "end_offset_ms": 1870.32
+        }
+      ],
+      "verdict": "PASS",
+      "note": "",
+      "round": 4
+    },
+    {
+      "session_id": "40f13f2c136e4f29b32e9c7961e09403",
+      "statuses": {
+        "200": 1,
+        "409": 7,
+        "other": 0
+      },
+      "send_skew_ms": 0.66,
+      "winner_elapsed_ms": 2031.52,
+      "history_message_count": 2,
+      "requests": [
+        {
+          "worker": 0,
+          "status": 409,
+          "elapsed_ms": 34.88,
+          "send_offset_ms": 0.34,
+          "end_offset_ms": 35.22
+        },
+        {
+          "worker": 1,
+          "status": 409,
+          "elapsed_ms": 35.37,
+          "send_offset_ms": 0.09,
+          "end_offset_ms": 35.46
+        },
+        {
+          "worker": 2,
+          "status": 409,
+          "elapsed_ms": 35.9,
+          "send_offset_ms": 0.58,
+          "end_offset_ms": 36.49
+        },
+        {
+          "worker": 3,
+          "status": 409,
+          "elapsed_ms": 36.09,
+          "send_offset_ms": 0.66,
+          "end_offset_ms": 36.75
+        },
+        {
+          "worker": 4,
+          "status": 409,
+          "elapsed_ms": 36.36,
+          "send_offset_ms": 0.25,
+          "end_offset_ms": 36.61
+        },
+        {
+          "worker": 5,
+          "status": 409,
+          "elapsed_ms": 35.01,
+          "send_offset_ms": 0.39,
+          "end_offset_ms": 35.4
+        },
+        {
+          "worker": 6,
+          "status": 409,
+          "elapsed_ms": 33.86,
+          "send_offset_ms": 0.18,
+          "end_offset_ms": 34.04
+        },
+        {
+          "worker": 7,
+          "status": 200,
+          "elapsed_ms": 2031.52,
+          "send_offset_ms": 0.0,
+          "end_offset_ms": 2031.52
+        }
+      ],
+      "verdict": "PASS",
+      "note": "",
+      "round": 5
+    }
+  ],
+  "summary": {
+    "rounds_passed": 5,
+    "rounds_total": 5,
+    "all_passed": true,
+    "expected_pattern": "200×1 + 409×7"
+  }
+}

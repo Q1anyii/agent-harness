@@ -1,0 +1,82 @@
+{
+  "probe": "session-concurrency-mutex",
+  "timestamp_utc": "2026-11-21T08:08:53.729875+00:00",
+  "config": {
+    "mode": "inline",
+    "n_requests": 8,
+    "rounds": 5,
+    "session_store": "sqlite",
+    "llm": "SlowLLM(asyncio.sleep 0.3s)",
+    "content": "你好",
+    "python": "3.13.16",
+    "method": "asyncio.gather 齐发 async_run，每请求 store.get 重建会话"
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "session_id": "7a736ca66daa4f18830c7d3bdfbf0555",
+      "statuses": {
+        "ok": 1,
+        "busy": 7
+      },
+      "history_message_count": 2,
+      "elapsed_ms": 337.71,
+      "verdict": "PASS",
+      "note": ""
+    },
+    {
+      "round": 2,
+      "session_id": "ddd8e5170cab4c28b1ea2a7f6cd42007",
+      "statuses": {
+        "ok": 1,
+        "busy": 7
+      },
+      "history_message_count": 2,
+      "elapsed_ms": 324.56,
+      "verdict": "PASS",
+      "note": ""
+    },
+    {
+      "round": 3,
+      "session_id": "ced13d9845844f7a90014fa5c4861f98",
+      "statuses": {
+        "ok": 1,
+        "busy": 7
+      },
+      "history_message_count": 2,
+      "elapsed_ms": 329.97,
+      "verdict": "PASS",
+      "note": ""
+    },
+    {
+      "round": 4,
+      "session_id": "8ccd3e342e0b40a38cda5835920ab310",
+      "statuses": {
+        "ok": 1,
+        "busy": 7
+      },
+      "history_message_count": 2,
+      "elapsed_ms": 333.53,
+      "verdict": "PASS",
+      "note": ""
+    },
+    {
+      "round": 5,
+      "session_id": "6ca1a8c496d746d7bfc53af782918952",
+      "statuses": {
+        "ok": 1,
+        "busy": 7
+      },
+      "history_message_count": 2,
+      "elapsed_ms": 327.38,
+      "verdict": "PASS",
+      "note": ""
+    }
+  ],
+  "summary": {
+    "rounds_passed": 5,
+    "rounds_total": 5,
+    "all_passed": true,
+    "expected_pattern": "成功×1 + SessionBusyError×7"
+  }
+}
