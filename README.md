@@ -11,7 +11,7 @@ A self-implementation agent harness project.
 - **主循环**：接收输入 → 判断直接回复/调用工具 → 调用工具 → 继续/终止（单次问答轮次上限 8）
 - **工具注册**：name / description / 参数 Schema（JSON Schema）；内置 `calculator`（安全求值）、`search`（联网 DuckDuckGo）、`weather`（联网 wttr.in）、`todo`（待办 add/list/done）
 - **LLM 输出解析**：思考/工具调用/最终答案三类；默认 MockLLM（规则式），可选 DeepSeekLLM 真实接入（`LLM_BACKEND=deepseek`，OpenAI-compatible 工具调用）
-- **session 管理**：多会话隔离、可续聊、删除会话、列表空自动建默认会话、会话忙保护（HTTP 409）
+- **session 管理**：多会话隔离、可续聊、删除会话、列表空自动建默认会话、会话忙保护（存储层 CAS 原子抢占，HTTP 409；同会话 8 并发实测 1 放行 + 7 拒绝，见 `scripts/probe_session_concurrency.py`）
 - **context 管理**：轮次上限、短期记忆、追问路由；**窗口裁剪已实现**（token 估算 + `trim_messages`，上限 16k）+ 长期记忆召回；summary 摘要压缩待实现
 - **流式输出**：思考过程 / 工具调用 / 回复增量事件（`/api/.../events` 轮询）；前端 AI 消息块化渲染（思考可折叠 + 工具卡内嵌 + Markdown + 打字机）
 - **存储抽象**：`SessionStore` 抽象（内存 / SQLite 双实现），会话 / 消息 / trace 可落库持久化（`SESSION_STORE=sqlite`）
@@ -47,7 +47,9 @@ npm run dev   # 5173 端口，Vite proxy 将 /api 转发到 127.0.0.1:8000
 
 契约导出：`.venv/Scripts/python.exe scripts/export_api.py` → `api.json`（OpenAPI 3.0.3）。
 
-测试：`.venv/Scripts/python.exe -m pytest`（175 passed，实测；联网工具与真实 LLM 路径通过 monkeypatch 离线验证）。
+测试：`.venv/Scripts/python.exe -m pytest`（185 passed，实测 2026-11-21；联网工具与真实 LLM 路径通过 monkeypatch 离线验证）。
+
+并发互斥端到端探针：`.venv/Scripts/python.exe scripts/probe_session_concurrency.py --rounds 5`（真实 HTTP，同会话 8 并发断言 200×1 + 409×7，需 `.env` DeepSeek 配置）；`--mode inline` 为零 token 确定性模式（慢 LLM 直测存储层 CAS）。实测报告归档 `docs/measurements/`。
 
 > 注 1：Windows 端口处于 Hyper-V/WSL2 保留段（7449-8248）会报 WinError 10013，用 `$env:PORT=18000` 换端口。
 > 注 2：`.env` 若配置了 `SESSION_STORE=sqlite` / `LLM_BACKEND=deepseek`，直接跑 pytest 会因环境读入导致部分用例失败；请先覆盖：
