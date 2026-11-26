@@ -1,0 +1,978 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>消息协议全景图 · Chat Completions messages</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23101A21'/%3E%3Cpath d='M11 8l-5 8 5 8' stroke='%23F7F8F5' stroke-width='2' fill='none'/%3E%3Cpath d='M21 9l5 7-5 7' stroke='%237FB3B0' stroke-width='2' fill='none'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://miaoda.feishu.cn">
+<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Serif+SC:wght@600;700&amp;family=Noto+Sans+SC:wght@400;500&amp;display=swap">
+<style>
+:root{
+  --paper:#E6EAEA;
+  --panel:#F7F8F4;
+  --ink:#101A21;
+  --ink2:#38464F;
+  --ink3:#55646A;
+  --petrol:#0E5C5B;
+  --petrol-mid:#7FB3B0;
+  --plum:#6B3F5E;
+  --ochre:#9A6B12;
+  --flag:#9A2B22;
+  --line:rgba(16,26,33,.18);
+  --line-soft:rgba(16,26,33,.09);
+  --mono:ui-monospace,"SFMono-Regular","Cascadia Mono","JetBrains Mono",Menlo,Consolas,monospace;
+  --serif:"Noto Serif SC","Songti SC","Source Han Serif SC",SimSun,Georgia,serif;
+  --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--paper);color:var(--ink);
+  font-family:var(--sans);font-size:15px;line-height:1.7;
+  background-image:
+    linear-gradient(180deg,rgba(16,26,33,.045) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(16,26,33,.045) 1px,transparent 1px);
+  background-size:32px 32px;
+  -webkit-font-smoothing:antialiased;
+}
+h1,h2,h3{margin:0;font-family:var(--serif);font-weight:600;letter-spacing:-.008em;line-height:1.25}
+p{margin:0}
+a{color:var(--petrol)}
+code,.mono{font-family:var(--mono)}
+
+/* ===== 报头 ===== */
+.masthead{padding:clamp(26px,5vw,52px) 0 0;border-bottom:2px solid var(--ink)}
+.masthead-inner{max-width:1180px;margin:0 auto;padding:0 clamp(18px,4vw,44px)}
+.kicker{
+  font-family:var(--mono);font-size:12.5px;color:var(--ink3);letter-spacing:.02em;
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 14px;margin-bottom:14px
+}
+.kicker b{color:var(--petrol);font-weight:500}
+h1{font-size:clamp(31px,6.4vw,62px);font-weight:700;letter-spacing:-.03em}
+h1 .slash{color:var(--petrol-mid);padding:0 .18em;font-family:var(--mono);font-weight:400}
+.lede{
+  margin-top:16px;max-width:62ch;color:var(--ink2);font-size:15.5px;line-height:1.82;
+}
+.lede em{font-style:normal;color:var(--ink);font-weight:500;box-shadow:inset 0 -2px 0 var(--petrol-mid)}
+.meta{
+  display:grid;gap:2px 20px;grid-template-columns:1fr;margin:26px 0 0;
+  border-top:1px solid var(--line-soft);padding-top:14px
+}
+.meta div{display:grid;grid-template-columns:92px 1fr;gap:12px;padding:5px 0;font-size:13.5px}
+.meta dt,.meta .k{font-family:var(--mono);color:var(--ink3);font-size:12.5px}
+.meta .v{color:var(--ink2);font-family:var(--mono);font-size:12.5px;line-height:1.6;word-break:break-all}
+.masthead-foot{display:flex;justify-content:space-between;align-items:baseline;gap:16px;padding:18px 0 12px;flex-wrap:wrap}
+@media (min-width:1060px){
+  .masthead-inner{display:grid;grid-template-columns:minmax(0,1fr) 420px;column-gap:56px;align-items:start}
+  .masthead-inner > .kicker,.masthead-inner > h1{grid-column:1 / -1}
+  .lede{margin-top:18px;max-width:58ch}
+  .meta{margin:6px 0 26px;border-top:none;border-left:1px solid var(--line-soft);padding:2px 0 0 20px}
+  .meta div{grid-template-columns:78px 1fr}
+}
+
+/* ===== 硬规则 ===== */
+.hardrules{background:var(--ink);color:#EDF0EC;margin-top:0}
+.hardrules-in{max-width:1180px;margin:0 auto;padding:clamp(22px,4vw,34px) clamp(18px,4vw,44px)}
+.hr-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:20px}
+.stamp{
+  font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:#F7F8F4;
+  border:1.5px solid #E0604E;background:rgba(224,96,78,.14);
+  padding:3px 9px;transform:rotate(-1.4deg)
+}
+.hr-head h2{font-size:clamp(18px,2.6vw,23px);color:#F7F8F4;font-weight:600}
+.rule-list{display:grid;gap:0;margin:0;padding:0}
+.rule-list li{
+  list-style:none;display:grid;grid-template-columns:1fr;gap:6px;
+  padding:16px 0;border-top:1px solid rgba(237,240,236,.18)
+}
+.rule-list li:first-child{border-top:none;padding-top:0}
+.rule-list .tag{font-family:var(--mono);font-size:11.5px;color:#E0604E;letter-spacing:.1em}
+.rule-list p{font-size:15px;line-height:1.78;color:#DCE3DF;max-width:70ch}
+.rule-list p b{color:#fff;font-weight:500}
+.rule-list p code{background:rgba(255,255,255,.09);padding:1px 5px;border-radius:2px;font-size:13.5px;color:#F3E4C8}
+
+/* ===== 版式 ===== */
+.page{max-width:1180px;margin:0 auto;padding:0 clamp(18px,4vw,44px) 0}
+.rail{display:none}
+.content{min-width:0}
+
+/* ===== 章节头 ===== */
+.sec{padding:clamp(34px,5vw,58px) 0 0}
+.sec-head{display:grid;gap:10px;margin-bottom:26px}
+.sec-num{font-family:var(--mono);font-size:12.5px;color:var(--petrol);letter-spacing:.06em}
+.sec-head h2{font-size:clamp(21px,3.4vw,30px)}
+.sec-head .sub{color:var(--ink3);font-size:14px;max-width:66ch}
+.sec-head .rule{height:2px;background:var(--ink);margin-top:6px}
+
+/* ===== 五种形态 ===== */
+.forms{border-bottom:1px solid var(--line)}
+.form-row{display:grid;grid-template-columns:1fr;border-top:1px solid var(--line);padding:20px 0}
+.form-gutter{display:none}
+.form-head h3{font-family:var(--mono);font-size:15.5px;font-weight:500;color:var(--ink);letter-spacing:-.01em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.form-head h3 .role-dot{width:7px;height:7px;background:var(--petrol);border-radius:50%;flex:none}
+.form-head p{margin-top:8px;color:var(--ink2);font-size:14px;line-height:1.75;max-width:64ch}
+.form-head p.muted{color:var(--ink3)}
+.form-body,.form-head{min-width:0}
+
+/* ===== 代码块 ===== */
+.code{
+  font-family:var(--mono);font-size:13.5px;line-height:1.75;margin:14px 0 0;
+  background:var(--panel);border:1px solid var(--line-soft);border-left:3px solid var(--petrol-mid);
+  padding:13px 14px;overflow-x:auto;white-space:pre;tab-size:2;
+  color:var(--ink);border-radius:0
+}
+.code.warn{border-left-color:#D2705C}
+.code.plum{border-left-color:var(--plum)}
+.code.petrol{border-left-color:var(--petrol)}
+.code .k{color:var(--petrol)}
+.code .s{color:var(--plum)}
+.code .n{color:var(--ochre)}
+.code .kwd{color:var(--flag)}
+.code .p{color:var(--ink3)}
+.code .ln{display:inline}
+.code .drop{color:var(--flag);text-decoration:line-through;text-decoration-color:rgba(154,43,34,.55);opacity:.72}
+.code .move{box-shadow:inset 0 -2px 0 rgba(154,107,18,.28)}
+.code .add{box-shadow:inset 0 -2px 0 rgba(14,92,91,.3)}
+.code .drop::before,.code .move::before,.code .add::before{
+  font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;margin-right:.6em;
+  display:inline-block;width:2.2em;text-align:right;
+  white-space:nowrap;overflow-wrap:normal;word-break:keep-all
+}
+.code .drop::before{content:"drop";color:var(--flag)}
+.code .move::before{content:"move";color:var(--ochre)}
+.code .add::before{content:"add";color:var(--petrol)}
+
+/* ===== 按钮 ===== */
+.btn{
+  font-family:var(--mono);font-size:12.5px;letter-spacing:.02em;color:var(--ink);
+  background:transparent;border:1px solid var(--ink);border-radius:0;
+  padding:7px 12px;cursor:pointer;transition:background .18s,color .18s;min-height:36px
+}
+.btn:hover{background:var(--ink);color:#F7F8F4}
+.btn:focus-visible{outline:2px solid var(--petrol);outline-offset:2px}
+.btn[aria-pressed="true"]{background:var(--ink);color:#F7F8F4}
+.btn.ghost{border-color:var(--line);color:var(--ink2)}
+.btn.ghost:hover{background:var(--ink);color:#F7F8F4;border-color:var(--ink)}
+
+/* ===== 竖向导航（桌面） ===== */
+@media (min-width:1000px){
+  .page{display:grid;grid-template-columns:176px minmax(0,1fr);column-gap:52px}
+  .rail{display:block;position:sticky;top:20px;align-self:start;padding:40px 0 0}
+  .rail-title{font-family:var(--mono);font-size:11.5px;color:var(--ink3);letter-spacing:.1em;margin-bottom:10px}
+  .rail a{display:block;padding:8px 0;border-bottom:1px solid var(--line-soft);color:var(--ink2);text-decoration:none;font-size:13.5px;transition:color .16s,padding-left .16s}
+  .rail a:hover{color:var(--petrol);padding-left:4px}
+  .rail a:focus-visible{outline:2px solid var(--petrol);outline-offset:-2px}
+  .rail-note{margin-top:24px;font-size:12.5px;line-height:1.75;color:var(--ink3)}
+  .form-row{grid-template-columns:112px minmax(0,1fr);column-gap:26px;padding:26px 0}
+  .form-gutter{display:block;border-right:1px solid var(--line-soft);padding-right:14px}
+  .form-gutter span{display:block;font-family:var(--mono);font-size:12.5px;color:var(--ink3);writing-mode:vertical-rl;letter-spacing:.14em;padding-top:2px}
+  .form-head h3{font-size:16px}
+}
+
+/* ===== Ⅱ 时序流 ===== */
+.flow-grid{display:flex;flex-direction:column;gap:22px;margin-top:4px}
+.pair{order:-1}
+@media (min-width:920px){
+  .flow-grid{grid-template-columns:minmax(0,1fr) 296px;column-gap:34px;align-items:start}
+}
+.flow-list{border-top:2px solid var(--ink);margin:0}
+.msg{display:grid;grid-template-columns:32px minmax(0,1fr);column-gap:10px;padding:15px 0;border-bottom:1px solid var(--line-soft);transition:background .18s}
+.msg-main,.chunks,.side pre{min-width:0}
+.msg .idx{font-family:var(--mono);font-size:11.5px;color:var(--ink3);padding-top:5px}
+.msg-top{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
+.msg-desc{font-size:14px;color:var(--ink2)}
+.msg.hit{background:rgba(127,179,176,.2);box-shadow:inset 3px 0 0 var(--petrol)}
+.msg.hit .idx{color:var(--petrol)}
+.chip{font-family:var(--mono);font-size:11.5px;padding:1px 7px;border:1px solid currentColor;letter-spacing:.02em;flex:none}
+.chip.system{color:var(--ink3)}
+.chip.user{color:var(--petrol)}
+.chip.asst{color:var(--ochre)}
+.chip.toolc{color:var(--plum)}
+.msg .code{margin-top:10px;font-size:12.5px}
+
+.pair{border:1px solid var(--line);background:var(--panel);padding:15px 16px}
+@media (min-width:780px){
+  .pair{display:grid;grid-template-columns:minmax(0,290px) minmax(0,1fr);grid-template-rows:auto auto;column-gap:34px;row-gap:4px;align-items:start;padding:16px 18px}
+  .pair-rows{grid-column:2;grid-row:1 / span 2;margin-top:0;display:grid;grid-template-columns:1fr 1fr;gap:14px;align-self:center}
+}
+.pair h3{font-family:var(--sans);font-size:15px;font-weight:500;letter-spacing:0}
+.pair p.note{font-size:13px;color:var(--ink3);line-height:1.7;margin-top:6px}
+.pair-rows{margin-top:16px;display:grid;gap:12px}
+.pair-row{
+  display:grid;grid-template-columns:1fr 30px 1fr;align-items:center;
+  background:none;border:none;padding:0;cursor:pointer;font:inherit;width:100%;text-align:left;
+  min-height:44px
+}
+.pair-row .cell{font-family:var(--mono);font-size:11.5px;padding:6px 7px;border:1px solid var(--line);background:var(--paper);color:var(--ink);transition:background .16s,color .16s,border-color .16s;line-height:1.35}
+.pair-row .cell small{display:block;font-size:10px;color:var(--ink3);letter-spacing:.04em}
+.pair-row .leader{height:1px;background:var(--petrol);position:relative;margin:0 4px}
+.pair-row .leader::after{content:"";position:absolute;right:-1px;top:-3px;border-left:6px solid var(--petrol);border-top:3.5px solid transparent;border-bottom:3.5px solid transparent}
+.pair-row[aria-pressed="true"] .cell{background:var(--ink);color:#F7F8F4;border-color:var(--ink)}
+.pair-row[aria-pressed="true"] .cell small{color:#B9C5C1}
+.pair-row:focus-visible{outline:2px solid var(--petrol);outline-offset:2px}
+
+/* ===== Ⅲ 形态对照 ===== */
+.cmp-tools{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:0 0 20px}
+.cmp-tools .hint{font-size:12.5px;color:var(--ink3);font-family:var(--mono)}
+.cmp{border-top:2px solid var(--ink);padding-top:16px}
+.cmp + .cmp{margin-top:34px}
+.cmp h3{font-family:var(--sans);font-size:17px;font-weight:500;letter-spacing:0}
+.cmp-grid{display:grid;gap:14px;margin-top:14px}
+.cmp-grid .code{font-size:12.5px}
+@media (min-width:860px){.cmp-grid .code{font-size:11px;padding:11px 12px}}
+@media (max-width:859px){.cmp-grid .code{white-space:pre-wrap;overflow-wrap:anywhere}}
+@media (min-width:860px){.cmp-grid{grid-template-columns:1fr 1fr;column-gap:20px;align-items:start}}
+.side{min-width:0}
+.side-label{font-family:var(--mono);font-size:11.5px;color:var(--ink3);letter-spacing:.04em;display:block;margin-bottom:2px}
+.side-label b{font-weight:500;color:var(--plum)}
+.side-label.out b{color:var(--petrol)}
+.cmp-diff{margin-top:15px;font-size:13.5px;color:var(--ink2);line-height:1.75;border-top:1px dashed var(--line);padding-top:11px}
+.cmp-diff .lab{font-family:var(--mono);font-size:11.5px;color:var(--ochre);margin-right:8px}
+body.diffonly .code .ln:not(.drop):not(.move):not(.add){opacity:.22}
+
+/* ===== Ⅳ 流式 ===== */
+.stream-grid{display:grid;gap:24px}
+@media (min-width:920px){.stream-grid{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);column-gap:34px;align-items:start}}
+details.chunk{border-top:1px solid var(--line);padding:11px 0 3px}
+details.chunk summary{cursor:pointer;font-family:var(--mono);font-size:13px;color:var(--ink);display:grid;grid-template-columns:1.1em auto minmax(0,1fr);gap:3px 10px;align-items:baseline;padding:5px 0;list-style:none}
+details.chunk summary::-webkit-details-marker{display:none}
+details.chunk summary::before{content:"+";grid-column:1;grid-row:1;font-family:var(--mono);color:var(--petrol)}
+details.chunk summary .chunk-title{grid-column:3;grid-row:1;font-family:var(--sans);font-size:13.5px;line-height:1.65;color:var(--ink)}
+details.chunk summary .chunk-meta{grid-column:3;grid-row:2;font-size:11.5px;color:var(--ink3);letter-spacing:.02em}
+details.chunk summary .chunk-tag{grid-column:2;grid-row:1;justify-self:start}
+details.chunk[open] summary::before{content:"−"}
+.chunk-tag{font-family:var(--mono);font-size:10.5px;padding:1px 6px;border:1px solid var(--line);color:var(--ink3);letter-spacing:.04em}
+.chunk-tag.fin{color:var(--flag);border-color:rgba(154,43,34,.4)}
+.chunk-meta.fin{color:var(--flag)}
+details.chunk[open] .code{margin-top:8px}
+
+.asm{border:1px solid var(--line);background:var(--panel);padding:16px 15px}
+.asm h3{font-family:var(--sans);font-size:15px;font-weight:500}
+.asm .hintline{font-size:12.5px;color:var(--ink3);margin-top:4px;line-height:1.65}
+.asm-row{padding:10px 0;border-top:1px dashed var(--line-soft);font-family:var(--mono);font-size:12.5px}
+.asm-row .lab{font-family:var(--mono);font-size:11px;color:var(--ink3);display:block;margin-bottom:5px;letter-spacing:.06em}
+.asm-proc{background:var(--paper);border:1px solid var(--line-soft);padding:9px 10px;min-height:40px;word-break:break-all;line-height:1.7;color:var(--ink)}
+.asm-proc .seed{color:var(--ink3)}
+.asm-proc .accum{color:var(--petrol)}
+.asm-proc .caret{display:inline-block;width:6px;height:14px;background:var(--petrol);vertical-align:-2px;margin-left:1px;animation:blink 1.05s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.asm-ctrl{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.asm-state{font-family:var(--mono);font-size:11.5px;color:var(--ink3)}
+.asm-result{margin-top:12px}
+
+/* 逐片累积 */
+.steps{margin-top:20px;border-top:2px solid var(--ink);padding-top:10px}
+.steps-cap{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:0 0 8px;font-family:var(--mono);font-size:11.5px;color:var(--ink3);letter-spacing:.04em}
+.steps-cap i{font-style:normal;color:var(--ink3)}
+.step{display:grid;grid-template-columns:52px minmax(0,1fr);gap:12px;align-items:baseline;padding:9px 0;border-top:1px dashed var(--line-soft);font-family:var(--mono);font-size:12.5px;line-height:1.7}
+.step .sn{color:var(--ink3);font-size:11px}
+.step .sv{color:var(--ink);overflow-wrap:anywhere}
+.step .sv .empty{color:var(--ink3)}
+.step.final{border-top:1px solid var(--line)}
+.step.final .sv{color:var(--petrol)}
+
+/* ===== Ⅴ SSE ===== */
+.events{border-top:none}
+.ev{display:grid;grid-template-columns:26px minmax(0,1fr);gap:4px 12px;padding:14px 0;border-bottom:1px solid var(--line-soft)}
+.ev .n{grid-column:1;grid-row:1;font-family:var(--mono);font-size:11.5px;color:var(--ink3);padding-top:2px}
+.ev .type{grid-column:2;grid-row:1;font-family:var(--mono);font-size:12.5px;padding-top:2px}
+.ev .type[data-t="reasoning"]{color:var(--plum)}
+.ev .type[data-t="tool_call"]{color:var(--petrol)}
+.ev .type[data-t="tool_result"]{color:var(--ochre)}
+.ev .payload{grid-column:2;grid-row:2;font-family:var(--mono);font-size:12.5px;color:var(--ink2);line-height:1.8;overflow-wrap:anywhere;min-width:0}
+.ev .payload b{color:var(--ink);font-weight:500}
+.ev .payload .fld{color:var(--ink3);font-size:11px}
+.ev .badge{font-family:var(--mono);font-size:10.5px;padding:1px 6px;background:rgba(154,107,18,.12);color:var(--ochre);margin-left:6px;white-space:nowrap}
+@media (min-width:780px){
+  .ev{grid-template-columns:30px 126px minmax(0,1fr);align-items:start;column-gap:16px}
+  .ev .type{grid-column:2;grid-row:1}
+  .ev .payload{grid-column:3;grid-row:1}
+}
+.ev-note{font-family:var(--mono);font-size:12px;color:var(--ink3);margin-top:14px;line-height:1.7}
+
+/* ===== 页脚 ===== */
+.foot{margin-top:clamp(40px,6vw,72px);border-top:2px solid var(--ink);padding:18px 0 42px}
+.foot p{font-size:12.5px;color:var(--ink3);line-height:1.8;max-width:74ch}
+.foot .mono{color:var(--ink2)}
+
+.msg-main,.chunks,.side pre{min-width:0}
+
+@media (max-width:640px){
+  .code{white-space:pre-wrap;overflow-wrap:anywhere}
+  .meta div{grid-template-columns:1fr;gap:1px}
+  .meta .v{font-size:12px}
+  .meta .k{font-size:11px}
+  .pair-row .cell{overflow-wrap:anywhere}
+}
+
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+
+<!-- ===== 视图：报头 ===== -->
+<header class="masthead">
+  <div class="masthead-inner">
+    <div class="kicker">
+      <span>openai-compatible</span>
+      <span>chat completions</span>
+      <span><b>messages[]</b></span>
+    </div>
+    <h1>消息协议<span class="slash">/</span>全景</h1>
+    <p class="lede">OpenAI 兼容 Chat Completions 协议下 <code>messages</code> 数组里可能出现的<em>全部消息形态</em>，以及本项目<em>内部落库形态</em>与<em>出网形态</em>的对照。字段与 <code>src/agent/runtime.py</code>、<code>src/agent/llm.py._to_openai_messages</code> 的实际实现一致。</p>
+    <div class="meta">
+      <div><span class="k">实现依据</span><span class="v">src/agent/runtime.py<br>src/agent/llm.py._to_openai_messages</span></div>
+      <div><span class="k">覆盖内容</span><span class="v">5 种消息形态 / 1 轮并行工具请求 / 3 组内外形态对照 / 流式 3 片 / SSE 3 事件</span></div>
+      <div><span class="k">阅读顺序</span><span class="v">先看硬规则 → 形态 → 时序 → 落库与出网 → 流式与事件</span></div>
+    </div>
+  </div>
+</header>
+
+<!-- ===== 视图：两条硬规则 ===== -->
+<section class="hardrules">
+  <div class="hardrules-in">
+    <div class="hr-head">
+      <span class="stamp">HARD RULE</span>
+      <h2>两条硬规则，缺一条即 400</h2>
+    </div>
+    <ul class="rule-list">
+      <li>
+        <span class="tag">rule-1</span>
+        <p><code>function.arguments</code> 必须是 <b>JSON 字符串</b>，不是对象；工具参数 dict 要 <code>json.dumps</code>。</p>
+      </li>
+      <li>
+        <span class="tag">rule-2</span>
+        <p><code>tool</code> 消息的 <code>tool_call_id</code> 必须回显 assistant 决策消息里同一个 id，且<b>每条 tool_call 都要有一条对应 tool 消息</b>，缺一条即 400。</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+<div class="page">
+  <nav class="rail" aria-label="章节导航">
+    <p class="rail-title">章节</p>
+    <a href="#forms">Ⅰ 五种消息形态</a>
+    <a href="#flow">Ⅱ 一轮完整请求</a>
+    <a href="#diff">Ⅲ 落库 → 出网</a>
+    <a href="#stream">Ⅳ 流式分片拼装</a>
+    <a href="#sse">Ⅴ 自有 SSE 事件</a>
+    <p class="rail-note">左侧所有图示与代码块内容，逐字取自所给 JSON 文件，未作补充或改写。</p>
+  </nav>
+
+  <main class="content">
+
+  <!-- ===== 视图：Ⅰ 五种消息形态 ===== -->
+  <section class="sec" id="forms">
+    <div class="sec-head">
+      <span class="sec-num">section Ⅰ</span>
+      <h2>五种消息形态</h2>
+      <p class="sub">messages 数组里 role 只有四种取值，其中 assistant 派生出「纯文本」与「发起工具调用」两种形态，合起来是构造请求时全部可能的写法。</p>
+      <div class="rule"></div>
+    </div>
+
+    <div class="forms">
+
+      <article class="form-row">
+        <div class="form-gutter"><span>system</span></div>
+        <div class="form-body">
+          <div class="form-head">
+            <h3><span class="role-dot"></span>system</h3>
+            <p>会话级固定提示词，每轮只有一条且在最前；本项目在 <code>session.system_prompt</code> 首次构造后复用。</p>
+          </div>
+<pre class="code">{
+  "role": "system",
+  "content": "你是助手，可用工具：calculator / search / todo / weather。当前时间 2026-11-07。"
+}</pre>
+        </div>
+      </article>
+
+      <article class="form-row">
+        <div class="form-gutter"><span>user</span></div>
+        <div class="form-body">
+          <div class="form-head">
+            <h3><span class="role-dot"></span>user</h3>
+            <p>本轮提问，位于历史之后、请求末尾。</p>
+          </div>
+<pre class="code">{
+  "role": "user",
+  "content": "南昌和北京今天天气怎么样"
+}</pre>
+        </div>
+      </article>
+
+      <article class="form-row">
+        <div class="form-gutter"><span>assistant</span></div>
+        <div class="form-body">
+          <div class="form-head">
+            <h3><span class="role-dot"></span>assistant_text</h3>
+            <p>模型直接给出最终回复，不带 <code>tool_calls</code>。</p>
+          </div>
+<pre class="code">{
+  "role": "assistant",
+  "content": "南昌多云 18–25℃，北京晴 5–14℃。"
+}</pre>
+        </div>
+      </article>
+
+      <article class="form-row">
+        <div class="form-gutter"><span>assistant</span></div>
+        <div class="form-body">
+          <div class="form-head">
+            <h3><span class="role-dot"></span>assistant_tool_calls</h3>
+            <p>模型决定调工具：<code>content</code> 为 <code>null</code>，<code>tool_calls</code> 为数组，可同时挂多条（并行调用）。</p>
+          </div>
+<pre class="code">{
+  "role": "assistant",
+  "content": null,
+  "tool_calls": [
+    {
+      "id": "call_abc123",
+      "type": "function",
+      "function": {
+        "name": "weather",
+        "arguments": "{\"city\":\"南昌\"}"
+      }
+    }
+  ]
+}</pre>
+        </div>
+      </article>
+
+      <article class="form-row">
+        <div class="form-gutter"><span>tool</span></div>
+        <div class="form-body">
+          <div class="form-head">
+            <h3><span class="role-dot"></span>tool</h3>
+            <p>工具结果回填：只有 <code>role</code> / <code>tool_call_id</code> / <code>content</code> 三个字段，<code>content</code> 是字符串（dict 需先序列化）。</p>
+          </div>
+<pre class="code">{
+  "role": "tool",
+  "tool_call_id": "call_abc123",
+  "content": "{\"city\":\"南昌\",\"text\":\"多云 18-25℃\"}"
+}</pre>
+        </div>
+      </article>
+
+    </div>
+  </section>
+
+  <!-- ===== 视图：Ⅱ 一轮完整请求 ===== -->
+  <section class="sec" id="flow">
+    <div class="sec-head">
+      <span class="sec-num">section Ⅱ</span>
+      <h2>一轮含并行两工具的完整 messages</h2>
+      <p class="sub">真正 POST 给 LLM 的形态：六条消息按数组顺序排列，assistant 一次决策挂两条 <code>tool_calls</code>，随后两条 <code>tool</code> 消息各自回填。</p>
+      <div class="rule"></div>
+    </div>
+
+    <div class="flow-grid">
+      <div class="flow-list">
+
+        <article class="msg" data-call="">
+          <div class="idx">1</div>
+          <div class="msg-main">
+            <div class="msg-top"><span class="chip system">system</span><span class="msg-desc">会话级提示词，固定在最前</span></div>
+            <pre class="code">{"role": "system", "content": "你是助手，可用工具：weather。"}</pre>
+          </div>
+        </article>
+
+        <article class="msg" data-call="">
+          <div class="idx">2</div>
+          <div class="msg-main">
+            <div class="msg-top"><span class="chip user">user</span><span class="msg-desc">本轮提问</span></div>
+            <pre class="code">{"role": "user", "content": "南昌和北京今天天气"}</pre>
+          </div>
+        </article>
+
+        <article class="msg" data-call="call_1 call_2">
+          <div class="idx">3</div>
+          <div class="msg-main">
+            <div class="msg-top"><span class="chip asst">assistant</span><span class="msg-desc">决策：<code>content</code> 为 null，一次挂两条并行调用</span></div>
+            <pre class="code">{
+  "role": "assistant",
+  "content": null,
+  "tool_calls": [
+    {
+      "id": "call_1",
+      "type": "function",
+      "function": { "name": "weather", "arguments": "{\"city\":\"南昌\"}" }
+    },
+    {
+      "id": "call_2",
+      "type": "function",
+      "function": { "name": "weather", "arguments": "{\"city\":\"北京\"}" }
+    }
+  ]
+}</pre>
+          </div>
+        </article>
+
+        <article class="msg" data-call="call_1">
+          <div class="idx">4</div>
+          <div class="msg-main">
+            <div class="msg-top"><span class="chip toolc">tool</span><span class="msg-desc">回填 <code>call_1</code> 的结果</span></div>
+            <pre class="code">{"role": "tool", "tool_call_id": "call_1", "content": "{\"city\":\"南昌\",\"text\":\"多云 18-25℃\"}"}</pre>
+          </div>
+        </article>
+
+        <article class="msg" data-call="call_2">
+          <div class="idx">5</div>
+          <div class="msg-main">
+            <div class="msg-top"><span class="chip toolc">tool</span><span class="msg-desc">回填 <code>call_2</code> 的结果</span></div>
+            <pre class="code">{"role": "tool", "tool_call_id": "call_2", "content": "{\"city\":\"北京\",\"text\":\"晴 5-14℃\"}"}</pre>
+          </div>
+        </article>
+
+        <article class="msg" data-call="">
+          <div class="idx">6</div>
+          <div class="msg-main">
+            <div class="msg-top"><span class="chip asst">assistant</span><span class="msg-desc">拿到两条结果后的汇总回复</span></div>
+            <pre class="code">{"role": "assistant", "content": "南昌多云 18–25℃，北京晴 5–14℃。"}</pre>
+          </div>
+        </article>
+
+      </div>
+
+      <aside class="pair">
+        <h3>id 才是键，不是顺序</h3>
+        <p class="note">两条 tool 消息顺序无关，id 是键。点一行，看它在下方时序里的位置。</p>
+        <div class="pair-rows">
+          <button class="pair-row" type="button" data-call="call_1" aria-pressed="false">
+            <span class="cell">call_1<small>tool_calls[0]</small></span>
+            <span class="leader" aria-hidden="true"></span>
+            <span class="cell">tool #4<small>tool_call_id: call_1</small></span>
+          </button>
+          <button class="pair-row" type="button" data-call="call_2" aria-pressed="false">
+            <span class="cell">call_2<small>tool_calls[1]</small></span>
+            <span class="leader" aria-hidden="true"></span>
+            <span class="cell">tool #5<small>tool_call_id: call_2</small></span>
+          </button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===== 视图：Ⅲ 落库 → 出网 ===== -->
+  <section class="sec" id="diff">
+    <div class="sec-head">
+      <span class="sec-num">section Ⅲ</span>
+      <h2>内部落库形态 → 出网形态</h2>
+      <p class="sub">本项目 <code>session.messages</code> 里存的是内部富结构（多出 <code>reasoning</code>、tool 消息多出 <code>name</code>）；出网前 <code>_to_openai_messages</code> 剥成协议最小集。内部 <code>tool_calls</code> 的 name/arguments 是扁平的，出网时再包成 <code>function</code> 对象。</p>
+      <div class="rule"></div>
+    </div>
+
+    <div class="cmp-tools">
+      <button class="btn" type="button" id="diffToggle" aria-pressed="false">只看差异行</button>
+      <span class="hint">drop = 出网被丢弃 · move = 位置被搬动 · add = 出网新增</span>
+    </div>
+
+    <article class="cmp">
+      <h3>① assistant 决策消息</h3>
+      <div class="cmp-grid">
+        <div class="side">
+          <span class="side-label"><b>内部 · session.messages</b></span>
+          <pre class="code plum" data-mark="drop:reasoning;move:name">{
+  "role": "assistant",
+  "content": null,
+  "reasoning": "用户问两地天气，需要先调 weather 两次再汇总。",
+  "tool_calls": [
+    {
+      "id": "call_1",
+      "name": "weather",
+      "arguments": "{\"city\":\"南昌\"}"
+    },
+    {
+      "id": "call_2",
+      "name": "weather",
+      "arguments": "{\"city\":\"北京\"}"
+    }
+  ]
+}</pre>
+        </div>
+        <div class="side">
+          <span class="side-label out"><b>出网 · POST /chat/completions</b></span>
+          <pre class="code petrol" data-mark="add:type">{
+  "role": "assistant",
+  "content": null,
+  "tool_calls": [
+    {
+      "id": "call_1",
+      "type": "function",
+      "function": {
+        "name": "weather",
+        "arguments": "{\"city\":\"南昌\"}"
+      }
+    },
+    {
+      "id": "call_2",
+      "type": "function",
+      "function": {
+        "name": "weather",
+        "arguments": "{\"city\":\"北京\"}"
+      }
+    }
+  ]
+}</pre>
+        </div>
+      </div>
+      <p class="cmp-diff"><span class="lab">difference</span>出网丢弃 reasoning；tool_calls 由扁平 {id,name,arguments} 包成 {id,type,function:{name,arguments}}。</p>
+    </article>
+
+    <article class="cmp">
+      <h3>② tool 结果消息</h3>
+      <div class="cmp-grid">
+        <div class="side">
+          <span class="side-label"><b>内部 · session.messages</b></span>
+          <pre class="code plum" data-mark="drop:name">{
+  "role": "tool",
+  "tool_call_id": "call_1",
+  "name": "weather",
+  "content": "{\"city\":\"南昌\",\"text\":\"多云 18-25℃\"}"
+}</pre>
+        </div>
+        <div class="side">
+          <span class="side-label out"><b>出网 · POST /chat/completions</b></span>
+          <pre class="code petrol">{
+  "role": "tool",
+  "tool_call_id": "call_1",
+  "content": "{\"city\":\"南昌\",\"text\":\"多云 18-25℃\"}"
+}</pre>
+        </div>
+      </div>
+      <p class="cmp-diff"><span class="lab">difference</span>出网丢弃 name；协议只认 tool_call_id。</p>
+    </article>
+
+    <article class="cmp">
+      <h3>③ 普通 assistant 回复</h3>
+      <div class="cmp-grid">
+        <div class="side">
+          <span class="side-label"><b>内部 · session.messages</b></span>
+          <pre class="code plum" data-mark="drop:reasoning">{
+  "role": "assistant",
+  "content": "南昌多云 18–25℃。",
+  "reasoning": "已拿到两条工具结果，直接汇总。"
+}</pre>
+        </div>
+        <div class="side">
+          <span class="side-label out"><b>出网 · POST /chat/completions</b></span>
+          <pre class="code petrol">{
+  "role": "assistant",
+  "content": "南昌多云 18–25℃。"
+}</pre>
+        </div>
+      </div>
+      <p class="cmp-diff"><span class="lab">difference</span>出网丢弃 reasoning；原始判断只留 content。</p>
+    </article>
+  </section>
+
+  <!-- ===== 视图：Ⅳ 流式分片拼装 ===== -->
+  <section class="sec" id="stream">
+    <div class="sec-head">
+      <span class="sec-num">section Ⅳ</span>
+      <h2>流式下 tool_calls 是分片增量</h2>
+      <p class="sub">id 与 name 只在首片出现，<code>arguments</code> 是字符串追加；已省略 id / object / created / model 等元字段。</p>
+      <div class="rule"></div>
+    </div>
+
+    <div class="stream-grid">
+      <div class="chunks">
+        <details class="chunk">
+          <summary><span class="chunk-tag">seq 1</span><span class="chunk-title">首片：role / id / name 一次到位，arguments 为空串</span><span class="chunk-meta">finish_reason: null</span></summary>
+          <pre class="code">{
+  "choices": [
+    {
+      "index": 0,
+      "delta": {
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "index": 0,
+            "id": "call_abc123",
+            "type": "function",
+            "function": {
+              "name": "weather",
+              "arguments": ""
+            }
+          }
+        ]
+      },
+      "finish_reason": null
+    }
+  ]
+}</pre>
+        </details>
+
+        <details class="chunk">
+          <summary><span class="chunk-tag">seq 2</span><span class="chunk-title">中片：只追加 arguments 的前半截</span><span class="chunk-meta">finish_reason: null</span></summary>
+          <pre class="code">{
+  "choices": [
+    {
+      "index": 0,
+      "delta": {
+        "tool_calls": [
+          {
+            "index": 0,
+            "function": {
+              "arguments": "{\"city\":"
+            }
+          }
+        ]
+      },
+      "finish_reason": null
+    }
+  ]
+}</pre>
+        </details>
+
+        <details class="chunk">
+          <summary><span class="chunk-tag">seq 3</span><span class="chunk-title">尾片：补齐 arguments，并给收尾原因</span><span class="chunk-meta fin">finish_reason: tool_calls</span></summary>
+          <pre class="code">{
+  "choices": [
+    {
+      "index": 0,
+      "delta": {
+        "tool_calls": [
+          {
+            "index": 0,
+            "function": {
+              "arguments": "\"南昌\"}"
+            }
+          }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ]
+}</pre>
+        </details>
+        <div class="steps">
+          <div class="steps-cap"><span>arguments 逐片累积</span><i>转义已还原</i></div>
+          <div class="step"><span class="sn">seq 1</span><span class="sv"><span class="empty">（空串）</span></span></div>
+          <div class="step"><span class="sn">seq 2</span><span class="sv">{"city":</span></div>
+          <div class="step final"><span class="sn">seq 3</span><span class="sv">{"city":"南昌"}</span></div>
+        </div>
+      </div>
+
+      <aside class="asm">
+        <h3>拼接过程</h3>
+        <p class="hintline">三片的 arguments 逐段相加，拼出一个合法 JSON 字符串。</p>
+
+        <div class="asm-row">
+          <span class="lab">arguments · 累积</span>
+          <div class="asm-proc" id="asmProc"><span class="seed">（等待播放）</span></div>
+        </div>
+
+        <div class="asm-row">
+          <span class="lab">进度</span>
+          <div class="asm-ctrl">
+            <button class="btn" type="button" id="asmPlay">播放拼装</button>
+            <span class="asm-state" id="asmState" aria-live="polite">0 / 3 片</span>
+          </div>
+        </div>
+
+        <div class="asm-result">
+          <span class="side-label"><b>拼装结果</b></span>
+          <pre class="code">{
+  "id": "call_abc123",
+  "type": "function",
+  "function": {
+    "name": "weather",
+    "arguments": "{\"city\":\"南昌\"}"
+  }
+}</pre>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===== 视图：Ⅴ 自有 SSE 事件 ===== -->
+  <section class="sec" id="sse">
+    <div class="sec-head">
+      <span class="sec-num">section Ⅴ</span>
+      <h2>自有 SSE 事件（不是 OpenAI 协议）</h2>
+      <p class="sub">用于前端流式渲染；按 session 的事件队列按 seq 增量消费。协议给的是 messages 与 delta，前端拿到的是这三种事件。</p>
+      <div class="rule"></div>
+    </div>
+
+    <div class="events">
+      <div class="ev">
+        <span class="n">01</span>
+        <span class="type" data-t="reasoning">reasoning</span>
+        <span class="payload"><span class="fld">content</span><br>用户问两地天气，需要先调 weather 两次再汇总。</span>
+      </div>
+      <div class="ev">
+        <span class="n">02</span>
+        <span class="type" data-t="tool_call">tool_call</span>
+        <span class="payload"><span class="fld">id</span> <b>call_1</b> · <span class="fld">name</span> <b>weather</b> · <span class="fld">args</span> {"city": "南昌"}</span>
+      </div>
+      <div class="ev">
+        <span class="n">03</span>
+        <span class="type" data-t="tool_result">tool_result</span>
+        <span class="payload"><span class="fld">id</span> <b>call_1</b> · <span class="fld">name</span> <b>weather</b> · <span class="fld">status</span> <b>ok</b><span class="badge">duration_ms 412</span><br><span class="fld">result</span><br>{"city": "南昌", "text": "多云 18-25℃"}</span>
+      </div>
+    </div>
+    <p class="ev-note">reasoning 在这里是前端可见事件，与 section Ⅲ 里出网被丢弃的 reasoning 字段不同：一个走自有队列，一个不进协议。</p>
+  </section>
+
+  <footer class="foot">
+    <p><span class="mono">消息协议全景图</span> · 内容逐字取自所提供的 <span class="mono">消息协议示例.json</span>，仅作结构与对照的可视化重排，未引入外部资料或补充字段。</p>
+    <p>字段口径对应 <span class="mono">src/agent/runtime.py</span>、<span class="mono">src/agent/llm.py._to_openai_messages</span> 的实际实现。</p>
+  </footer>
+
+</main>
+</div>
+
+<script>
+(function(){
+  'use strict';
+
+  function esc(s){
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  /* 把一行 JSON 文本切成带 class 的 span */
+  function tokenize(line){
+    var out='', i=0, n=line.length;
+    while(i<n){
+      var c=line.charAt(i);
+      if(c==='"' ){
+        var j=i+1, closed=false;
+        while(j<n){
+          var ch=line.charAt(j);
+          if(ch==='\\'){ j+=2; continue; }
+          j++;
+          if(ch==='"'){ closed=true; break; }
+        }
+        var raw=line.slice(i,j);
+        var isKey=/^\s*:/.test(line.slice(j));
+        out+='<span class="'+(isKey?'k':'s')+'">'+esc(raw)+'</span>';
+        i=j; continue;
+      }
+      if(/[0-9-]/.test(c) && /[0-9]/.test(line.charAt(i+(c==='-'?1:0)))){
+        var d=i; if(c==='-'){ d=i+1; }
+        while(d<n && /[0-9.]/.test(line.charAt(d))){ d++; }
+        if(d>i){ out+='<span class="n">'+esc(line.slice(i,d))+'</span>'; i=d; continue; }
+      }
+      var w=/^(null|true|false)/.exec(line.slice(i));
+      if(w){ out+='<span class="kwd">'+w[1]+'</span>'; i+=w[1].length; continue; }
+      if(/[{}\[\],:]/.test(c)){ out+='<span class="p">'+esc(c)+'</span>'; i++; continue; }
+      out+=esc(c); i++;
+    }
+    return out;
+  }
+
+  function parseMark(v){
+    var sets={drop:[],move:[],add:[]};
+    if(!v) return sets;
+    v.split(';').forEach(function(seg){
+      if(!seg) return;
+      var p=seg.split(':');
+      if(p.length<2) return;
+      var k=p[0].trim();
+      if(!sets[k]) return;
+      sets[k]=p[1].split('|').map(function(x){return x.trim();}).filter(Boolean);
+    });
+    return sets;
+  }
+
+  function renderCode(pre){
+    var sets=parseMark(pre.getAttribute('data-mark')||'');
+    var raw=pre.textContent.replace(/\r/g,'').replace(/^\n+/,'').replace(/\n\s*$/,'');
+    var lines=raw.split('\n');
+    pre.innerHTML=lines.map(function(line){
+      var cls='ln';
+      var km=line.match(/^\s*"((?:[^"\\]|\\.)*)"\s*:/);
+      if(km){
+        var key=km[1];
+        if(sets.drop.indexOf(key)>-1) cls+=' drop';
+        else if(sets.move.indexOf(key)>-1) cls+=' move';
+        else if(sets.add.indexOf(key)>-1) cls+=' add';
+      }
+      return '<span class="'+cls+'">'+tokenize(line)+'</span>';
+    }).join('\n');
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('pre.code'), renderCode);
+
+  /* 只看差异行 */
+  var diffBtn=document.getElementById('diffToggle');
+  if(diffBtn){
+    diffBtn.addEventListener('click', function(){
+      var on=diffBtn.getAttribute('aria-pressed')==='true';
+      diffBtn.setAttribute('aria-pressed', on?'false':'true');
+      document.body.classList.toggle('diffonly', !on);
+      diffBtn.textContent = on ? '只看差异行' : '看全部行';
+    });
+  }
+
+  /* id 配对高亮 */
+  var rows=document.querySelectorAll('.pair-row');
+  var msgs=document.querySelectorAll('.msg');
+  Array.prototype.forEach.call(rows, function(btn){
+    btn.addEventListener('click', function(){
+      var call=btn.getAttribute('data-call');
+      var on=btn.getAttribute('aria-pressed')==='true';
+      Array.prototype.forEach.call(rows, function(b){ b.setAttribute('aria-pressed','false'); });
+      Array.prototype.forEach.call(msgs, function(m){ m.classList.remove('hit'); });
+      if(on) return;
+      btn.setAttribute('aria-pressed','true');
+      Array.prototype.forEach.call(msgs, function(m){
+        var v=(m.getAttribute('data-call')||'').split(' ');
+        if(v.indexOf(call)>-1) m.classList.add('hit');
+      });
+    });
+  });
+
+  /* 流式拼装 */
+  var frags=['', '{"city":', '"南昌"}'];
+  var notes=[
+    '首片建 id 与 name，arguments 为空串',
+    '追加 arguments 前半截',
+    '追加剩余两字符，finish_reason 到位'
+  ];
+  var proc=document.getElementById('asmProc');
+  var stateEl=document.getElementById('asmState');
+  var playBtn=document.getElementById('asmPlay');
+
+  if(playBtn){
+    var acc='', busy=false;
+    var reduced=window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    var paint=function(final){
+      proc.innerHTML='<span class="accum">'+esc(acc)+'</span>'+(final?'':'<span class="caret" aria-hidden="true"></span>');
+    };
+
+    playBtn.addEventListener('click', function(){
+      if(busy) return;
+      busy=true;
+      acc='';
+      proc.innerHTML='';
+      stateEl.textContent='0 / 3 片';
+      var i=0;
+
+      var step=function(){
+        if(i>=frags.length){
+          acc=frags.join('');
+          paint(true);
+          stateEl.textContent='3 / 3 片 · 拼装完成';
+          busy=false;
+          return;
+        }
+        acc+=frags[i];
+        paint(false);
+        stateEl.textContent=(i+1)+' / 3 片 · '+notes[i];
+        i++;
+        setTimeout(step, reduced?0:720);
+      };
+      step();
+    });
+  }
+})();
+</script>
+
+</body>
+</html>

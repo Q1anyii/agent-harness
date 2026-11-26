@@ -172,7 +172,7 @@ class SQLiteSessionStore(SessionStore):
 
     - 每次操作独立短连接（check_same_thread 安全，适配 FastAPI 线程池/事件循环）
     - 只使用标准 SQL（参数化 + INSERT/UPDATE），未来换 PG 仅换驱动
-    - save() 全量同步该会话的 messages/traces（本地规模，简单可靠）
+    - save() 增量同步：按库内行数差只追加未落库的 messages/traces（成本随本次新增条数，不随会话总长）
     """
 
     def __init__(self, db_path: str) -> None:

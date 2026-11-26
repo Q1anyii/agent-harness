@@ -11,7 +11,7 @@
 
 **现状：纯窗口截断，无 LLM 压缩。** 对应需求文档"context 压缩：窗口截断 or summary 节点，后续判断取舍"中的"窗口截断"半。
 
-- **裁剪条件**：按**估算 token 数**（`estimate_tokens` = `len//2` 粗算：中文≈1字1token、英文≈4字符1token），上限 `max_context_tokens=4000`。到顶才裁，没到不裁。不是轮数窗口。
+- **裁剪条件**：按**估算 token 数**（`estimate_tokens` = `len//2` 粗算：中文≈1字1token、英文≈4字符1token），上限 `max_context_tokens=16000`。到顶才裁，没到不裁。不是轮数窗口。
 - **异步**：`trim_messages` 是同步纯函数（无 IO）。裁剪本身不需要异步；将来加"LLM 摘要压缩"那一步才是异步（要调 LLM）。
 - **被裁的旧消息去向**：**直接抛弃**。内存列表丢弃，`session.messages` 写回时也只留裁剪后的（system 被过滤，只存 `session.system_prompt` 字段）。**目前没有任何归档——这是与长期记忆的衔接缺口**。
 - **传给模型的上下文**：`system + 保留的最近消息`。没有"被压缩上下文 + 裁剪后上下文"双通道。
