@@ -307,3 +307,98 @@ def test_long_context_tool_flow_keeps_tool_history(tmp_path):
     assert any(m.get("role") == "tool" for m in got.messages)
     assert got.messages[-1]["content"] == result.reply
     assert got.state == "idle"
+
+
+def test_context_projection_is_bounded_and_persisted(tmp_path):
+    """裁剪只压缩 context_messages；完整 messages 仍增长，且投影可从库重建。"""
+    from agent.session import SQLiteSessionStore
+
+    store = SQLiteSessionStore(str(tmp_path / "ctx.db"))
+    s = store.create()
+    s.messages = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"历史上下文{i}" + "长" * 30}
+        for i in range(8)
+    ]
+    store.save(s)
+    original_count = len(s.messages)
+
+    runtime = AgentRuntime(llm=MockLLM(), max_context_tokens=20, sessions=store)
+    runtime.run(s, "你好")
+
+    # 投影被裁剪为当前轮附近，历史 transcript 仍然完整增长
+    assert len(s.context_messages) < len(s.messages)
+    assert len(s.messages) == original_count + 2
+    assert s.context_messages[-2]["content"] == "你好"
+    assert s.context_messages[-1]["role"] == "assistant"
+
+    got = store.get(s.session_id)
+    assert got.messages == s.messages
+    assert got.context_messages == s.context_messages
+    assert got.messages[-1]["content"] == s.messages[-1]["content"]
+
+
+def test_summary_point_is_context_anchor():
+    """摘要点只替换它之前的 LLM 投影，旧 transcript 原样保留。"""
+    s = Session(
+        session_id="summary_session",
+        created_at="t",
+        messages=[
+            {"role": "user", "content": "旧 transcript 里的问题"},
+            {"role": "assistant", "content": "旧 transcript 里的回答"},
+        ],
+        context_messages=[
+            {"role": "user", "content": "摘要点之前的旧投影"},
+            {
+                "role": "system",
+                "content": "摘要：用户之前在北京，问过天气。",
+                "is_summary": True,
+            },
+            {"role": "user", "content": "最近的问题"},
+            {"role": "assistant", "content": "最近的回答"},
+        ],
+    )
+    runtime = AgentRuntime(llm=MockLLM())
+    llm_messages = runtime._build_messages(s, "那南昌呢")
+
+    # 摘要作为 system 动态段注入，摘要点之前的旧投影不再进入 LLM
+    assert "摘要：用户之前在北京" in llm_messages[0]["content"]
+    assert all(
+        "摘要点之前的旧投影" not in str(m.get("content"))
+        for m in llm_messages[1:]
+    )
+    assert any(m.get("content") == "最近的问题" for m in llm_messages[1:])
+    assert llm_messages[-1]["content"] == "那南昌呢"
+    # 完整 transcript 没有被摘要改写
+    assert s.messages[0]["content"] == "旧 transcript 里的问题"
+
+
+def test_summary_point_survives_run_and_save(tmp_path):
+    """run 后的 context 投影保留摘要点，SQLite 重建仍是摘要点起点。"""
+    from agent.session import SQLiteSessionStore
+
+    store = SQLiteSessionStore(str(tmp_path / "summary.db"))
+    s = store.create()
+    s.messages = [
+        {"role": "user", "content": "旧问题"},
+        {"role": "assistant", "content": "旧回答"},
+    ]
+    s.context_messages = [
+        {
+            "role": "system",
+            "content": "摘要：旧问题已确认。",
+            "is_summary": True,
+        },
+        {"role": "user", "content": "最近问题"},
+        {"role": "assistant", "content": "最近回答"},
+    ]
+    store.save(s)
+
+    runtime = AgentRuntime(llm=MockLLM(), max_context_tokens=20, sessions=store)
+    runtime.run(s, "继续")
+
+    got = store.get(s.session_id)
+    assert got.context_messages[0].get("is_summary") is True
+    assert "旧问题已确认" in got.context_messages[0]["content"]
+    # 摘要只属于 LLM 投影，不污染完整 transcript
+    assert all(not m.get("is_summary") for m in got.messages)
+    assert got.messages[-1]["role"] == "assistant"

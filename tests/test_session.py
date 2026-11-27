@@ -12,6 +12,7 @@ def test_create_session():
     assert s.session_id
     assert s.state == "idle"
     assert s.messages == []
+    assert s.context_messages == []
 
 
 def test_get_existing_and_missing():

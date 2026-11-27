@@ -61,6 +61,87 @@ def test_save_persists_messages_and_traces(store):
     assert got.state == "idle"
 
 
+# ---------- context 投影与摘要点 ----------
+
+def test_context_messages_roundtrip_with_summary(store):
+    """上下文投影（含摘要点）落库后可按原顺序重建，和完整历史互不覆盖。"""
+    s = store.create()
+    s.messages = [
+        {"role": "user", "content": "很久以前的问题"},
+        {"role": "assistant", "content": "很久以前的回答"},
+    ]
+    s.context_messages = [
+        {
+            "role": "system",
+            "content": "用户之前问过天气，已确认在北京。",
+            "is_summary": True,
+        },
+        {"role": "user", "content": "那南昌呢"},
+        {"role": "assistant", "content": "南昌多云。"},
+    ]
+    store.save(s)
+    got = store.get(s.session_id)
+
+    assert got.messages == s.messages  # 完整历史仍原样保留
+    assert got.context_messages == s.context_messages
+
+
+def test_context_messages_read_from_last_summary(store):
+    """摘要点之前的旧投影不再暴露；最后摘要点 + 之后消息才是当前 LLM 视野。"""
+    s = store.create()
+    s.context_messages = [
+        {"role": "user", "content": "摘要点之前的旧问题"},
+        {
+            "role": "system",
+            "content": "摘要：用户已确认目标城市是南昌。",
+            "is_summary": True,
+        },
+        {"role": "user", "content": "最近的问题"},
+    ]
+    store.save(s)
+
+    got = store.get(s.session_id)
+    assert [m.get("content") for m in got.context_messages] == [
+        "摘要：用户已确认目标城市是南昌。",
+        "最近的问题",
+    ]
+
+
+def test_context_messages_replace_not_append(store):
+    """同一会话重复 save：上下文投影整表替换，不累积旧投影。"""
+    s = store.create()
+    s.context_messages = [
+        {"role": "user", "content": "第一版上下文"},
+        {"role": "assistant", "content": "第一版回答"},
+    ]
+    store.save(s)
+    s.context_messages = [
+        {"role": "user", "content": "第二版上下文"},
+        {"role": "assistant", "content": "第二版回答"},
+    ]
+    store.save(s)
+
+    got = store.get(s.session_id)
+    assert [m["content"] for m in got.context_messages] == [
+        "第二版上下文",
+        "第二版回答",
+    ]
+
+
+def test_get_seeds_context_from_legacy_messages(store):
+    """升级前的旧会话没有 context 表：首次读取应从完整历史初始化投影。"""
+    s = store.create()
+    s.messages = [
+        {"role": "user", "content": "旧库里的问题"},
+        {"role": "assistant", "content": "旧库里的回答"},
+    ]
+    store.save(s)  # 此时 context_messages 为空，模拟旧数据
+
+    got = store.get(s.session_id)
+    assert got.context_messages == s.messages
+    assert got.messages == s.messages
+
+
 def test_save_twice_overwrites(store):
     """重复 save 是覆盖而非追加：消息不翻倍。"""
     s = store.create()

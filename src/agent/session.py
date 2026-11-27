@@ -1,8 +1,11 @@
 """会话管理：存储抽象 + 内存/SQLite 双实现。
 
-- SessionStore：存储层接口（Repository 模式），读写会话/消息/trace。
+- SessionStore：存储层接口（Repository 模式），读写会话/消息/trace/上下文投影。
   测试与演示用 SessionManager（内存），真实运行可切 SQLiteSessionStore（落库持久化）。
-- Session：会话对象 = 短期记忆的最小实现（消息历史 + trace + 状态机 state）。
+- Session：会话对象 = 短期记忆的最小实现（完整消息历史 + LLM 上下文投影 + trace + 状态机 state）。
+- messages：完整 transcript，只追加，前端历史与审计的真相源；
+- context_messages：LLM 实际使用的上下文投影，单独落库，可包含 is_summary 摘要点；
+  裁剪只作用于这份投影，不会覆盖 messages。
 - system_prompt：会话开始时构造一次（角色+能力+工具约定），运行时插入消息首条，
   不写入 session.messages（对话历史保持干净，仅存文本字段）。
 """
@@ -24,6 +27,9 @@ class Session:
     session_id: str
     created_at: str
     messages: list[dict] = field(default_factory=list)
+    # LLM 上下文投影（与完整 transcript 隔离）：trim 后只更新这份列表；
+    # 可包含 {"role": "system", "content": "摘要", "is_summary": True} 摘要点。
+    context_messages: list[dict] = field(default_factory=list)
     traces: list[dict] = field(default_factory=list)
     state: str = "idle"  # idle | busy
     system_prompt: str = ""  # 会话级 system prompt（首次运行时构造，之后复用）
@@ -168,11 +174,13 @@ def sqlite_transaction(db_path: str):
 
 
 class SQLiteSessionStore(SessionStore):
-    """SQLite 落库实现：sessions / messages / traces 三表（logs 由中间件另用）。
+    """SQLite 落库实现：sessions / messages / context_messages / traces 四表（logs 由中间件另用）。
 
     - 每次操作独立短连接（check_same_thread 安全，适配 FastAPI 线程池/事件循环）
     - 只使用标准 SQL（参数化 + INSERT/UPDATE），未来换 PG 仅换驱动
-    - save() 增量同步：按库内行数差只追加未落库的 messages/traces（成本随本次新增条数，不随会话总长）
+    - messages 增量同步：按库内行数差只追加未落库的 transcript；成本随本次新增条数
+    - context_messages 每轮整表替换当前会话投影：上下文本身已裁剪且有界，成本可控；
+      摘要点 is_summary 随投影持久化，原始 messages 不受影响
     """
 
     def __init__(self, db_path: str) -> None:
@@ -205,6 +213,14 @@ class SQLiteSessionStore(SessionStore):
                     role TEXT NOT NULL,
                     content TEXT,
                     extra TEXT
+                );
+                CREATE TABLE IF NOT EXISTS context_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT,
+                    extra TEXT,
+                    is_summary INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS traces (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -242,6 +258,11 @@ class SQLiteSessionStore(SessionStore):
                 "SELECT role, content, extra FROM messages WHERE session_id = ? ORDER BY id",
                 (session_id,),
             ).fetchall()
+            ctx_rows = conn.execute(
+                "SELECT role, content, extra, is_summary "
+                "FROM context_messages WHERE session_id = ? ORDER BY id",
+                (session_id,),
+            ).fetchall()
             trace_rows = conn.execute(
                 "SELECT tool, args, result, status, duration_ms FROM traces WHERE session_id = ? ORDER BY id",
                 (session_id,),
@@ -254,6 +275,27 @@ class SQLiteSessionStore(SessionStore):
             }
             for r in msg_rows
         ]
+        context_messages = [
+            {
+                "role": r[0],
+                "content": r[1],
+                **(json.loads(r[2]) if r[2] else {}),
+                **({"is_summary": True} if r[3] else {}),
+            }
+            for r in ctx_rows
+        ]
+        # 旧库/旧会话没有 context 投影：用完整历史初始化一次，兼容升级前数据。
+        if not context_messages and messages:
+            context_messages = [
+                dict(m) for m in messages if m.get("role") != "system"
+            ]
+        # 摘要点之前的投影不再发给 LLM；会话对象只暴露「最后摘要点 + 之后消息」。
+        last_summary = max(
+            (i for i, m in enumerate(context_messages) if m.get("is_summary")),
+            default=-1,
+        )
+        if last_summary >= 0:
+            context_messages = context_messages[last_summary:]
         traces = [
             {
                 "tool": t[0],
@@ -268,6 +310,7 @@ class SQLiteSessionStore(SessionStore):
             session_id=row[0],
             created_at=row[1],
             messages=messages,
+            context_messages=context_messages,
             traces=traces,
             state=row[2],
         )
@@ -287,15 +330,17 @@ class SQLiteSessionStore(SessionStore):
             ).fetchone() is None:
                 raise SessionNotFoundError(f"会话不存在: {session_id}")
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM context_messages WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM traces WHERE session_id = ?", (session_id,))
             conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
 
     def save(self, session: Session) -> None:
-        """增量同步：upsert sessions 行 + 只追加尚未落库的 messages/traces。
+        """同步会话：messages/traces 增量追加，context_messages 整表替换当前投影。
 
-        用"库内行数 vs 内存条数"的差值算出新增部分（messages/traces 只追加不裁剪：
-        trim 只作用于发给 LLM 的副本、不回写 session），成本从 O(会话总长) 降到
-        O(本次新增)。上一轮若落库失败，下一轮按行数差会把它一并补上。
+        messages 用"库内行数 vs 内存条数"的差值算出新增 transcript，trim 只作用于
+        context_messages、不回写 messages，因此完整历史保持 append-only；上一轮若
+        落库失败，下一轮按行数差会把它一并补上。context_messages 是 LLM 实际上下文，
+        每轮已被裁剪且有界，整表替换可让摘要点/裁剪结果持久化，同时不影响完整历史。
         """
         with self._session() as conn:
             cur = conn.execute(
@@ -328,6 +373,37 @@ class SQLiteSessionStore(SessionStore):
                         )
                         for m in pending
                     ],
+                )
+            # 上下文投影是"当前 LLM 视野"：整表替换，摘要点也一起持久化；
+            # 原始 transcript 已在上方按增量写入，绝不被这份投影覆盖。
+            conn.execute(
+                "DELETE FROM context_messages WHERE session_id = ?", (session.session_id,)
+            )
+            context_rows = [
+                (
+                    session.session_id,
+                    m.get("role", ""),
+                    m.get("content"),
+                    json.dumps(
+                        {
+                            k: v
+                            for k, v in m.items()
+                            if k not in ("role", "content", "is_summary")
+                        },
+                        ensure_ascii=False,
+                    )
+                    if any(k not in ("role", "content", "is_summary") for k in m)
+                    else None,
+                    1 if m.get("is_summary") else 0,
+                )
+                for m in session.context_messages
+            ]
+            if context_rows:
+                conn.executemany(
+                    "INSERT INTO context_messages "
+                    "(session_id, role, content, extra, is_summary) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    context_rows,
                 )
             stored_traces = conn.execute(
                 "SELECT COUNT(*) FROM traces WHERE session_id = ?", (session.session_id,)

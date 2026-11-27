@@ -85,16 +85,19 @@ class AgentRuntime:
 
     def _build_context(
         self, session: Session, user_content: str
-    ) -> tuple[list[dict], list[dict]]:
-        """构造两份消息，职责隔离：
+    ) -> tuple[list[dict], list[dict], list[dict]]:
+        """构造三份消息，职责隔离：
 
-        - ``llm_messages``：system + 长期记忆 + 历史 + 本轮 user，经窗口裁剪，
-          只发给 LLM；
+        - ``request_messages``：system + 长期记忆 + 持久化上下文投影 + 本轮 user，
+          经窗口裁剪，只发给 LLM；
         - ``history_messages``：完整历史 + 本轮 user，不含 system，写回
-          ``session.messages`` 并落库。
+          ``session.messages`` 并落库（前端展示/审计的真相源）；
+        - ``persisted_context``：裁剪后的 LLM 上下文投影（含 last_summary 摘要点），
+          写回 ``session.context_messages`` 并落库。
 
-        两份列表共享已保留的消息对象，但运行中新增的 assistant/tool/reply
-        必须分别追加，避免“裁剪后的 LLM 上下文”覆盖完整会话历史。
+        投影与完整历史分离：trim 只更新持久化投影，不会缩短 ``session.messages``。
+        ``session.context_messages`` 为空时（首次运行/旧库升级）从完整历史初始化一次；
+        有摘要点时只把「最后摘要点 + 之后的消息」发给 LLM。
         """
         # 完整历史是持久化与前端展示的真相源，不做裁剪；只复制列表，不污染原列表。
         history_messages: list[dict] = list(session.messages)
@@ -119,13 +122,51 @@ class AgentRuntime:
             if hits:
                 memories_text = "\n".join(f"- {e.content}" for e in hits)
                 system += "\n\n【长期记忆（历史问答，仅供参考）】\n" + memories_text
-        llm_messages = [{"role": "system", "content": system}, *history_messages]
-        # 上下文膨胀压缩：保留 system + 最近消息，最后一条 user 无条件保留
-        return trim_messages(llm_messages, self.max_context_tokens), history_messages
+
+        # 上下文投影优先；旧会话没有投影时用完整历史初始化（只读，真正回写发生在
+        # async_run 正常收尾时）。摘要点之前的内容不再进入后续请求。
+        context_source = (
+            list(session.context_messages)
+            if session.context_messages
+            else [dict(m) for m in session.messages if m.get("role") != "system"]
+        )
+        last_summary = max(
+            (i for i, m in enumerate(context_source) if m.get("is_summary")),
+            default=-1,
+        )
+        if last_summary >= 0:
+            summary_msg = context_source[last_summary]
+            context_source = context_source[last_summary + 1:]
+            summary_text = str(summary_msg.get("content") or "")
+            if summary_text:
+                # 摘要作为 system 的动态段注入，而不是塞成第二条 system 消息：
+                # OpenAI 兼容接口对多 system 的兼容性不一致，合并最稳。
+                system += "\n\n【历史摘要（上下文压缩，供参考）】\n" + summary_text
+        else:
+            summary_msg = None
+        # 投影里只允许普通消息；role=system 仅作为摘要点存在，已合并进 system。
+        raw_context_messages = [
+            m for m in context_source if m.get("role") != "system"
+        ]
+
+        request_messages = [
+            {"role": "system", "content": system},
+            *raw_context_messages,
+            {"role": "user", "content": user_content},
+        ]
+        # 上下文膨胀压缩：只裁剪请求视图，不裁剪完整 history；最新 user 无条件保留。
+        request_messages = trim_messages(
+            request_messages, self.max_context_tokens
+        )
+        # 持久化投影保留摘要点（它不进入 LLM 的逐条消息列表），普通消息取请求视图的裁剪结果。
+        persisted_context = (
+            [summary_msg] if summary_msg is not None else []
+        ) + [m for m in request_messages if m.get("role") != "system"]
+        return request_messages, history_messages, persisted_context
 
     def _build_messages(self, session: Session, user_content: str) -> list[dict]:
         """兼容既有调用：只返回发给 LLM 的裁剪后消息列表。"""
-        llm_messages, _ = self._build_context(session, user_content)
+        llm_messages, _, _ = self._build_context(session, user_content)
         return llm_messages
 
     def run(self, session: Session, user_content: str) -> AgentResult:
@@ -143,9 +184,11 @@ class AgentRuntime:
         self._acquire(session)
         released = False
         try:
-            # 1) 构造两份消息：llm_messages 裁剪后只给 LLM；history_messages 保留完整
-            #    历史（含本轮 user），用于写回 session 与增量落库。
-            messages, history_messages = self._build_context(session, user_content)
+            # 1) 构造三份消息：llm_messages 裁剪后只给 LLM；history_messages 保留完整
+            #    历史（含本轮 user）；context_messages 是持久化上下文投影（含摘要点）。
+            messages, history_messages, context_messages = self._build_context(
+                session, user_content
+            )
             trace: list[dict] = []
 
             # 2) 最多循环 max_rounds 轮：每轮让 LLM 决策"直接回复 or 调用工具"
@@ -181,6 +224,7 @@ class AgentRuntime:
                     }
                     messages.append(decision)
                     history_messages.append(decision)
+                    context_messages.append(decision)
 
                     # 3b) 逐条执行工具：结果以 tool 消息回填，tool_call_id 必须与决策消息中的 id 同源
                     #     （"订单号"：API 靠它把结果挂到那一次调用上，zip 保证一一对应）。
@@ -208,6 +252,7 @@ class AgentRuntime:
                         }
                         messages.append(tool_msg)
                         history_messages.append(tool_msg)
+                        context_messages.append(tool_msg)
                     continue  # 3c) 工具结果已放回上下文，进入下一轮让 LLM 总结或继续调用
                 # 4) LLM 直接给出最终回复：跳出循环
                 reply = response.content
@@ -229,11 +274,13 @@ class AgentRuntime:
             reply_msg: dict = {"role": "assistant", "content": reply}
             if last_reasoning:
                 reply_msg["reasoning"] = last_reasoning
-            messages.append(reply_msg)
+            # 最终回复后本轮不会再调用 LLM；messages 是请求视图，不回填最终回复。
             history_messages.append(reply_msg)
+            context_messages.append(reply_msg)
             # 完整历史是持久化真相源；LLM 上下文（messages）可能已被裁剪，
             # 绝不能拿裁剪后的列表覆盖 session.messages。
             session.messages = history_messages
+            session.context_messages = context_messages
             session.traces.extend(trace)
 
             # 5c) 历史立刻落库：SQLite 模式下 get() 从库重建，若等 endpoint 收尾再 save，
