@@ -244,3 +244,66 @@ def test_runtime_saves_history_immediately(tmp_path):
     got = store.get(s.session_id)
     assert any(m["role"] == "assistant" and m["content"] for m in got.messages)
     assert got.state == "idle"
+
+
+def test_long_context_trim_does_not_shrink_persisted_history(tmp_path):
+    """回归：窗口裁剪只作用于 LLM 副本，完整历史仍写回并增量落库。
+
+    历史消息超过 max_context_tokens 时，旧行为会把裁剪后的列表覆盖到
+    session.messages，导致 save() 按库内行数切片时漏掉本轮新增消息。
+    """
+    from agent.session import SQLiteSessionStore
+
+    store = SQLiteSessionStore(str(tmp_path / "trim.db"))
+    s = store.create()
+    s.messages = [
+        {
+            "role": "user" if i % 2 == 0 else "assistant",
+            "content": f"历史消息{i}" + "长" * 30,
+        }
+        for i in range(8)
+    ]
+    store.save(s)
+    original_count = len(s.messages)
+
+    runtime = AgentRuntime(llm=MockLLM(), max_context_tokens=20, sessions=store)
+    result = runtime.run(s, "你好")
+
+    # 完整历史没有被 trim 覆盖：旧消息仍在，本轮 user/reply 追加成功
+    assert len(s.messages) > original_count
+    assert s.messages[-2]["content"] == "你好"
+    assert s.messages[-1]["role"] == "assistant"
+    assert s.messages[-1]["content"] == result.reply
+
+    # 数据库重建后与内存完整历史一致，没有漏本轮消息
+    got = store.get(s.session_id)
+    assert len(got.messages) == len(s.messages)
+    assert got.messages[-2]["content"] == "你好"
+    assert got.messages[-1]["content"] == result.reply
+    assert got.state == "idle"
+
+
+def test_long_context_tool_flow_keeps_tool_history(tmp_path):
+    """工具链路也走同一套隔离：裁剪不丢 tool 消息，数据库仍可重建完整历史。"""
+    from agent.session import SQLiteSessionStore
+
+    store = SQLiteSessionStore(str(tmp_path / "trim_tool.db"))
+    s = store.create()
+    s.messages = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"旧消息{i}" + "长" * 30}
+        for i in range(8)
+    ]
+    store.save(s)
+    original_count = len(s.messages)
+
+    runtime = AgentRuntime(llm=MockLLM(), max_context_tokens=20, sessions=store)
+    result = runtime.run(s, "帮我计算 1+2*3")
+
+    assert result.rounds_used == 1
+    assert len(s.messages) > original_count
+    assert any(m.get("role") == "tool" for m in s.messages)
+    got = store.get(s.session_id)
+    assert len(got.messages) == len(s.messages)
+    assert any(m.get("role") == "tool" for m in got.messages)
+    assert got.messages[-1]["content"] == result.reply
+    assert got.state == "idle"

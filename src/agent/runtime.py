@@ -83,10 +83,22 @@ class AgentRuntime:
             self.sessions.release(session.session_id)
         session.state = "idle"
 
-    def _build_messages(self, session: Session, user_content: str) -> list[dict]:
-        """构造发给 LLM 的消息列表：system prompt（会话级，首次构造后复用）
-        + 长期记忆召回段（每轮动态）+ 对话历史 + 本轮 user 提问，最后做窗口裁剪。"""
-        messages: list[dict] = list(session.messages)
+    def _build_context(
+        self, session: Session, user_content: str
+    ) -> tuple[list[dict], list[dict]]:
+        """构造两份消息，职责隔离：
+
+        - ``llm_messages``：system + 长期记忆 + 历史 + 本轮 user，经窗口裁剪，
+          只发给 LLM；
+        - ``history_messages``：完整历史 + 本轮 user，不含 system，写回
+          ``session.messages`` 并落库。
+
+        两份列表共享已保留的消息对象，但运行中新增的 assistant/tool/reply
+        必须分别追加，避免“裁剪后的 LLM 上下文”覆盖完整会话历史。
+        """
+        # 完整历史是持久化与前端展示的真相源，不做裁剪；只复制列表，不污染原列表。
+        history_messages: list[dict] = list(session.messages)
+        history_messages.append({"role": "user", "content": user_content})
         # system prompt：会话开始时构造一次（含可用工具与当前时间），之后复用
         if not session.system_prompt:
             session.system_prompt = build_system_prompt(
@@ -107,10 +119,14 @@ class AgentRuntime:
             if hits:
                 memories_text = "\n".join(f"- {e.content}" for e in hits)
                 system += "\n\n【长期记忆（历史问答，仅供参考）】\n" + memories_text
-        messages.insert(0, {"role": "system", "content": system})
-        messages.append({"role": "user", "content": user_content})
+        llm_messages = [{"role": "system", "content": system}, *history_messages]
         # 上下文膨胀压缩：保留 system + 最近消息，最后一条 user 无条件保留
-        return trim_messages(messages, self.max_context_tokens)
+        return trim_messages(llm_messages, self.max_context_tokens), history_messages
+
+    def _build_messages(self, session: Session, user_content: str) -> list[dict]:
+        """兼容既有调用：只返回发给 LLM 的裁剪后消息列表。"""
+        llm_messages, _ = self._build_context(session, user_content)
+        return llm_messages
 
     def run(self, session: Session, user_content: str) -> AgentResult:
         """同步入口：仅供测试与脚本调用，内部复用 async_run 的完整主循环。
@@ -127,8 +143,9 @@ class AgentRuntime:
         self._acquire(session)
         released = False
         try:
-            # 1) 复制会话历史（不污染原列表），并把本轮用户输入追加为 user 消息
-            messages: list[dict] = self._build_messages(session, user_content)
+            # 1) 构造两份消息：llm_messages 裁剪后只给 LLM；history_messages 保留完整
+            #    历史（含本轮 user），用于写回 session 与增量落库。
+            messages, history_messages = self._build_context(session, user_content)
             trace: list[dict] = []
 
             # 2) 最多循环 max_rounds 轮：每轮让 LLM 决策"直接回复 or 调用工具"
@@ -163,6 +180,7 @@ class AgentRuntime:
                         ],
                     }
                     messages.append(decision)
+                    history_messages.append(decision)
 
                     # 3b) 逐条执行工具：结果以 tool 消息回填，tool_call_id 必须与决策消息中的 id 同源
                     #     （"订单号"：API 靠它把结果挂到那一次调用上，zip 保证一一对应）。
@@ -182,14 +200,14 @@ class AgentRuntime:
                                 "name": call.name, "result": item["result"],
                                 "status": item["status"], "duration_ms": item["duration_ms"],
                             })
-                        messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tc["id"],
-                                "name": call.name,
-                                "content": item["result"],
-                            }
-                        )
+                        tool_msg = {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "name": call.name,
+                            "content": item["result"],
+                        }
+                        messages.append(tool_msg)
+                        history_messages.append(tool_msg)
                     continue  # 3c) 工具结果已放回上下文，进入下一轮让 LLM 总结或继续调用
                 # 4) LLM 直接给出最终回复：跳出循环
                 reply = response.content
@@ -212,7 +230,10 @@ class AgentRuntime:
             if last_reasoning:
                 reply_msg["reasoning"] = last_reasoning
             messages.append(reply_msg)
-            session.messages = [m for m in messages if m.get("role") != "system"]
+            history_messages.append(reply_msg)
+            # 完整历史是持久化真相源；LLM 上下文（messages）可能已被裁剪，
+            # 绝不能拿裁剪后的列表覆盖 session.messages。
+            session.messages = history_messages
             session.traces.extend(trace)
 
             # 5c) 历史立刻落库：SQLite 模式下 get() 从库重建，若等 endpoint 收尾再 save，
@@ -241,9 +262,11 @@ class AgentRuntime:
 
             # 6) 工具调用次数 = 最近一条 user 消息之后出现的 tool 消息数，
             #    即本次问答实际执行的工具条数（历史会话中的工具调用不计入）。
-            last_user_idx = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+            last_user_idx = max(
+                i for i, m in enumerate(history_messages) if m.get("role") == "user"
+            )
             tool_calls_used = sum(
-                1 for m in messages[last_user_idx + 1:] if m.get("role") == "tool"
+                1 for m in history_messages[last_user_idx + 1:] if m.get("role") == "tool"
             )
             return AgentResult(
                 reply=reply,
