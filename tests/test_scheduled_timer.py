@@ -192,6 +192,14 @@ def test_handler_returns_confirmation_to_read_back():
     assert "回读" in out
 
 
+def test_confirmation_starts_from_next_run():
+    """确认文本的第一次触发必须是 next_run_at 本身，不能从它之后再算。"""
+    job = _create(cron="*/15 * * * *", request="每十五分钟记一次当前状态")
+    text = st._format_confirmation(job, st.parse_cron(job.cron))
+    assert "2026-11-28 14:45" in text
+    assert text.index("14:45") < text.index("15:00")
+
+
 def test_handler_reports_validation_failure():
     out = asyncio.run(st.run("0 0 30 2 *", "每年 2 月 30 日提醒我续费"))
     assert out.startswith("创建失败：")

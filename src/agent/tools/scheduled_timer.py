@@ -302,7 +302,11 @@ def _fmt(dt: datetime) -> str:
 
 
 def _format_confirmation(job: ScheduledJob, spec: CronSpec) -> str:
-    fires = next_fires(spec, job.next_run_at, count=3) if job.next_run_at else []
+    fires = (
+        [job.next_run_at] + next_fires(spec, job.next_run_at, count=2)
+        if job.next_run_at
+        else []
+    )
     lines = [
         f"已创建定时任务 {job.job_id}",
         f"cron：{job.cron}（{job.timezone_name}）",
