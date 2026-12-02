@@ -32,6 +32,7 @@ LLM_TIMEOUT_SECONDS = 60.0  # LLM 客户端超时
 # 工具层永远抛不出"请求超时（可重试）"，超时分类形同虚设。
 HTTP_TIMEOUT_SECONDS = 6.0  # 联网工具请求超时
 TOOL_TIMEOUT_SECONDS = 10.0  # 单个工具执行总超时（asyncio.wait_for 兜底，防工具实现卡死整轮）
+MAX_STALL_ROUNDS = 2  # 连续几轮工具全部无产出（empty/error）就判定无进展，停止重试
 SEARCH_MAX_RESULTS = 5  # 搜索结果条数上限
 
 # ---- 存储 / 服务 ----

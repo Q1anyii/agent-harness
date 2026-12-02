@@ -454,3 +454,185 @@ def test_summary_point_survives_run_and_save(tmp_path):
     # 摘要只属于 LLM 投影，不污染完整 transcript
     assert all(not m.get("is_summary") for m in got.messages)
     assert got.messages[-1]["role"] == "assistant"
+
+
+# ---------- 循环止损：连续无产出时提前收尾 ----------
+
+class _ScriptedLLM(LLMClient):
+    """按脚本吐响应的假模型。
+
+    真模型在有工具 schema 时会一直重试；这里用脚本复现那种"反复调、反复空"。
+    with_tools=False 是收尾请求，记下它收到的消息用于断言上下文是否干净。
+    """
+
+    FINAL = "抱歉，这次工具没返回结果，换个关键词再试试？"
+
+    def __init__(self, script: list[LLMResponse]):
+        self.script = list(script)
+        self.call_count = 0
+        self.final_messages: list[dict] = []
+
+    def init(self) -> None:
+        pass
+
+    def generate(self, messages: list[dict], with_tools: bool = True) -> LLMResponse:
+        raise NotImplementedError("本用例只走异步路径")
+
+    async def async_generate(
+        self, messages: list[dict], with_tools: bool = True
+    ) -> LLMResponse:
+        self.call_count += 1
+        if not with_tools:
+            self.final_messages = list(messages)
+            return LLMResponse(content=self.FINAL, tool_calls=None)
+        return self.script.pop(0)
+
+
+def _install_tool(
+    monkeypatch, name: str, status: str, retryable: bool = False
+) -> None:
+    """注册一个固定返回某状态的测试工具（monkeypatch 自动还原全局注册表）。"""
+    from agent.tools.base import TOOL_REGISTRY, Tool, ToolResult
+
+    async def handler(query: str = "") -> ToolResult:
+        return ToolResult(f"{name} 的{status}结果", status, retryable)
+
+    monkeypatch.setitem(
+        TOOL_REGISTRY,
+        name,
+        Tool(
+            name=name,
+            description="测试用工具",
+            parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+            handler=handler,
+        ),
+    )
+
+
+def _call(name: str, arg: str = "x") -> LLMResponse:
+    return LLMResponse(content=None, tool_calls=[ToolCall(name=name, args={"query": arg})])
+
+
+def test_stall_stops_after_two_barren_rounds(monkeypatch):
+    """连续两轮 empty → 第三轮换干净上下文收尾，模型仍出一句话。"""
+    from agent.tools.base import TOOL_STATUS_EMPTY
+
+    _install_tool(monkeypatch, "_barren", TOOL_STATUS_EMPTY)
+    llm = _ScriptedLLM([_call("_barren", "a"), _call("_barren", "b")])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+
+    result = rt.run(s, "搜一下 x")
+
+    assert llm.call_count == 3  # 两轮工具 + 一次收尾
+    assert len(result.trace) == 2
+    assert result.trace[0]["status"] == TOOL_STATUS_EMPTY
+    assert result.reply == _ScriptedLLM.FINAL
+
+
+def test_stall_final_context_has_no_tool_call_history(monkeypatch):
+    """收尾请求不能带 tool_calls 历史：带了模型就会接着想调工具，服务端还要求回传 reasoning。"""
+    from agent.tools.base import TOOL_STATUS_ERROR
+
+    _install_tool(monkeypatch, "_broken", TOOL_STATUS_ERROR)
+    llm = _ScriptedLLM([_call("_broken"), _call("_broken")])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+
+    rt.run(s, "查天气")
+
+    roles = [m.get("role") for m in llm.final_messages]
+    assert "tool" not in roles
+    assert not any(m.get("tool_calls") for m in llm.final_messages)
+    # 但用户问题和失败事实都在：模型知道"用户问了什么"和"为什么没成"
+    assert any(m.get("content") == "查天气" for m in llm.final_messages)
+    assert any("_broken" in str(m.get("content")) for m in llm.final_messages)
+
+
+def test_stall_counter_resets_on_success(monkeypatch):
+    """中间有一轮出结果就归零，不能把"空了又空、中间成功一次"误判为停滞。"""
+    from agent.tools.base import TOOL_STATUS_EMPTY, TOOL_STATUS_SUCCESS
+
+    _install_tool(monkeypatch, "_barren", TOOL_STATUS_EMPTY)
+    _install_tool(monkeypatch, "_fruitful", TOOL_STATUS_SUCCESS)
+    llm = _ScriptedLLM([
+        _call("_barren"),
+        _call("_fruitful"),
+        _call("_barren"),
+        LLMResponse(content="汇总完成", tool_calls=None),
+    ])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+
+    result = rt.run(s, "查点东西")
+
+    assert llm.call_count == 4  # 从未触发止损
+    assert len(result.trace) == 3
+    assert result.reply == "汇总完成"
+
+
+def test_stall_reply_text_matches_status():
+    """兜底文案要按状态给出不同处置：empty 换词，可重试的等，不可重试的换路。"""
+    from agent.tools.base import TOOL_STATUS_EMPTY, TOOL_STATUS_ERROR
+
+    empty = AgentRuntime._stall_reply([{"tool": "search", "status": TOOL_STATUS_EMPTY}])
+    assert "换个关键词" in empty
+    assert "临时故障" not in empty
+
+    timeout = AgentRuntime._stall_reply([
+        {"tool": "search", "status": TOOL_STATUS_ERROR, "retryable": True}
+    ])
+    assert "临时故障" in timeout and "稍后重试" in timeout
+
+    broken = AgentRuntime._stall_reply([
+        {"tool": "search", "status": TOOL_STATUS_ERROR, "retryable": False}
+    ])
+    assert "换个方式问" in broken
+
+
+def test_stall_discards_leaked_tool_syntax(monkeypatch):
+    """收尾回复里混进 <｜｜ 调用语法时丢弃，退回结构化文案，不能给用户看乱码。"""
+    from agent.tools.base import TOOL_STATUS_ERROR
+
+    _install_tool(monkeypatch, "_broken", TOOL_STATUS_ERROR)
+
+    class _LeakLLM(_ScriptedLLM):
+        async def async_generate(self, messages, with_tools=True):
+            self.call_count += 1
+            if not with_tools:
+                return LLMResponse(
+                    content='好的<｜｜ calls><｜｜ invoke name="x">', tool_calls=None
+                )
+            return self.script.pop(0)
+
+    llm = _LeakLLM([_call("_broken"), _call("_broken")])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+
+    result = rt.run(s, "查天气")
+
+    assert "<｜｜" not in result.reply
+    assert "连续 2 轮调用都没有拿到结果" in result.reply
+
+
+def test_stall_falls_back_when_final_call_fails(monkeypatch):
+    """收尾调用自己挂了也要给用户一句话，不能把整轮打成异常。"""
+    from agent.tools.base import TOOL_STATUS_ERROR
+
+    _install_tool(monkeypatch, "_broken", TOOL_STATUS_ERROR)
+
+    class _BrokenFinalLLM(_ScriptedLLM):
+        async def async_generate(self, messages, with_tools=True):
+            self.call_count += 1
+            if not with_tools:
+                raise RuntimeError("上游不可用")
+            return self.script.pop(0)
+
+    llm = _BrokenFinalLLM([_call("_broken"), _call("_broken")])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+
+    result = rt.run(s, "查天气")
+
+    assert "_broken" in result.reply
+    assert "连续 2 轮调用都没有拿到结果" in result.reply

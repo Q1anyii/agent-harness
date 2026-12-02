@@ -57,12 +57,18 @@ class LLMClient(ABC):
         """初始化底层客户端（如 OpenAI-compatible client）。Mock 可空实现。"""
 
     @abstractmethod
-    def generate(self, messages: list[dict]) -> LLMResponse:
-        """输入消息历史，返回文本回复或工具调用列表。"""
+    def generate(self, messages: list[dict], with_tools: bool = True) -> LLMResponse:
+        """输入消息历史，返回文本回复或工具调用列表。
+
+        with_tools=False 时不下发工具 schema，模型无从发起调用。
+        收尾请求用的就是这条路径——但前提是上下文里也不带 tool_calls 历史。
+        """
 
     @abstractmethod
-    async def async_generate(self, messages: list[dict]) -> LLMResponse:
-        """输入消息历史，异步返回文本回复或工具调用列表。"""
+    async def async_generate(
+        self, messages: list[dict], with_tools: bool = True
+    ) -> LLMResponse:
+        """输入消息历史，异步返回文本回复或工具调用列表（with_tools 同 generate）。"""
 
 
 class DeepSeekLLM(LLMClient):
@@ -96,18 +102,16 @@ class DeepSeekLLM(LLMClient):
         self.client = OpenAI(api_key=self.api_key, base_url=self.base_url, timeout=LLM_TIMEOUT_SECONDS)
         return self  # 支持链式调用：DeepSeekLLM().init()
 
-    def generate(self, messages: list[dict]) -> LLMResponse:
+    def generate(self, messages: list[dict], with_tools: bool = True) -> LLMResponse:
         """把内部消息历史转换为 OpenAI 兼容格式，下发工具 schema，解析模型响应。"""
         # 1) 内部消息 → OpenAI 格式（构造新列表 out，不原地改原消息）
         api_messages = self._to_openai_messages(messages)
-        # 2) 工具注册表 → OpenAI tools 参数（function schema 列表）
-        tools = [self._to_tool_schema(t) for t in get_all_tools()]
-        # 3) 调用 DeepSeek（OpenAI 兼容 chat/completions）
-        resp = self.client.chat.completions.create(
-            model=self.model,
-            messages=api_messages,
-            tools=tools,
-        )
+        # 2) 调用 DeepSeek（OpenAI 兼容 chat/completions）
+        kwargs: dict = {"model": self.model, "messages": api_messages}
+        if with_tools:
+            # 3) 工具注册表 → OpenAI tools 参数（function schema 列表）
+            kwargs["tools"] = [self._to_tool_schema(t) for t in get_all_tools()]
+        resp = self.client.chat.completions.create(**kwargs)
         # 4) 解析响应：有 tool_calls → 解析成 ToolCall 列表；否则 → 纯文本。
         #    reasoning_content（DeepSeek 思考过程）非空时一并带出。
         message = resp.choices[0].message
@@ -126,16 +130,16 @@ class DeepSeekLLM(LLMClient):
             return LLMResponse(content=None, tool_calls=calls, reasoning=reasoning)
         return LLMResponse(content=message.content, tool_calls=None, reasoning=reasoning)
 
-    async def async_generate(self, messages: list[dict]) -> LLMResponse:
+    async def async_generate(
+        self, messages: list[dict], with_tools: bool = True
+    ) -> LLMResponse:
         api_messages = self._to_openai_messages(messages)
-        # 2) 工具注册表 → OpenAI tools 参数（function schema 列表）
-        tools = [self._to_tool_schema(t) for t in get_all_tools()]
+        kwargs: dict = {"model": self.model, "messages": api_messages}
+        if with_tools:
+            # 2) 工具注册表 → OpenAI tools 参数（function schema 列表）
+            kwargs["tools"] = [self._to_tool_schema(t) for t in get_all_tools()]
         # 3) 调用 DeepSeek（OpenAI 兼容 chat/completions）
-        resp = await self.async_client.chat.completions.create(
-            model=self.model,
-            messages=api_messages,
-            tools=tools,
-        )
+        resp = await self.async_client.chat.completions.create(**kwargs)
         # 4) 解析响应：有 tool_calls → 解析成 ToolCall 列表；否则 → 纯文本
         message = resp.choices[0].message
         reasoning = getattr(message, "reasoning_content", None) or None
@@ -217,7 +221,7 @@ class MockLLM(LLMClient):
     # 指代词：新问答含这些词时，视为承接上文的省略表达，需用最近消息补全
     _REFERENTIAL = ("那", "这个", "这", "它", "他", "她", "其", "它们")
 
-    def generate(self, messages: list[dict]) -> LLMResponse:
+    def generate(self, messages: list[dict], with_tools: bool = True) -> LLMResponse:
         # 记忆提取任务（⑦）：system 含"长期记忆提取器"标记 → 走规则提取分支。
         # 必须放在工具路由之前：提取 prompt 里可能含"天气/计算"等触发词，不能误路由工具。
         system_text = next(
@@ -233,6 +237,12 @@ class MockLLM(LLMClient):
                 content=self._extract_memories(user_text),
                 tool_calls=None,
                 reasoning="这是长期记忆提取任务，按规则从对话中提取自包含事实。",
+            )
+        if not with_tools:
+            return LLMResponse(
+                content="（工具当前不可用，本轮不调用工具。）",
+                tool_calls=None,
+                reasoning="收尾请求：不下发工具，只给文本。",
             )
         last = messages[-1] if messages else {}
         if last.get("role") == "tool":
@@ -261,7 +271,9 @@ class MockLLM(LLMClient):
             reasoning=f"用户请求「{last_user}」无需工具调用，直接组织文本回复。",
         )
 
-    async def async_generate(self, messages: list[dict]) -> LLMResponse:
+    async def async_generate(
+        self, messages: list[dict], with_tools: bool = True
+    ) -> LLMResponse:
         # 记忆提取任务（⑦）：与 generate 同一规则分支
         system_text = next(
             (str(m.get("content", "")) for m in messages if m.get("role") == "system"),
@@ -276,6 +288,12 @@ class MockLLM(LLMClient):
                 content=self._extract_memories(user_text),
                 tool_calls=None,
                 reasoning="这是长期记忆提取任务，按规则从对话中提取自包含事实。",
+            )
+        if not with_tools:
+            return LLMResponse(
+                content="（工具当前不可用，本轮不调用工具。）",
+                tool_calls=None,
+                reasoning="收尾请求：不下发工具，只给文本。",
             )
         last = messages[-1] if messages else {}
         if last.get("role") == "tool":

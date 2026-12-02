@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from agent.constants import (
     MAX_CONTEXT_TOKENS,
     MAX_ROUNDS,
+    MAX_STALL_ROUNDS,
     MEMORY_RECALL_K,
     TOOL_TIMEOUT_SECONDS,
 )
@@ -20,6 +21,7 @@ from agent.llm import LLMClient, LLMResponse
 from agent.memory import MemoryExtractor, MemoryStrategy
 from agent.session import Session, SessionBusyError, SessionStore
 from agent.tools import (
+    TOOL_STATUS_EMPTY,
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     ToolResult,
@@ -199,6 +201,8 @@ class AgentRuntime:
 
             # 2) 最多循环 max_rounds 轮：每轮让 LLM 决策"直接回复 or 调用工具"
             last_reasoning: str | None = None
+            stalled_rounds = 0  # 连续「本轮工具全部无产出」的轮数（无进展检测）
+            reply = ""
             for _ in range(self.max_rounds):
                 response: LLMResponse = await self.llm.async_generate(messages)
                 # 记录本轮思考过程：最终回复消息会带上最后一轮的 reasoning（落库供前端穿插渲染）
@@ -234,6 +238,7 @@ class AgentRuntime:
 
                     # 3b) 逐条执行工具：结果以 tool 消息回填，tool_call_id 必须与决策消息中的 id 同源
                     #     （"订单号"：API 靠它把结果挂到那一次调用上，zip 保证一一对应）。
+                    round_items: list[dict] = []
                     for call, tc in zip(response.tool_calls, decision["tool_calls"]):
                         # 工具调用事件（② 前端 AI 消息块内的工具子组件）
                         if self.queue:
@@ -243,6 +248,7 @@ class AgentRuntime:
                             })
                         item = await self._execute_tool(call.name, call.args)
                         trace.append(item)
+                        round_items.append(item)
                         # 工具结果事件：与 tool_call 同 id 配对；status 三态透传给前端
                         if self.queue:
                             self.queue.publish(session.session_id, {
@@ -263,7 +269,23 @@ class AgentRuntime:
                         messages.append(tool_msg)
                         history_messages.append(tool_msg)
                         context_messages.append(tool_msg)
-                    continue  # 3c) 工具结果已放回上下文，进入下一轮让 LLM 总结或继续调用
+
+                    # 3c) 无进展检测：本轮工具全部 empty/error 记一次停滞，任一出结果就归零。
+                    #     连续 MAX_STALL_ROUNDS 轮没有产出，说明这条路走不通，
+                    #     继续转下去只会把 token 和上下文烧在同一件无果的事上。
+                    all_barren = all(i["status"] != TOOL_STATUS_SUCCESS for i in round_items)
+                    stalled_rounds = stalled_rounds + 1 if all_barren else 0
+                    if stalled_rounds >= MAX_STALL_ROUNDS:
+                        logger.info(
+                            "连续 %d 轮工具无产出，停止重试（最后状态：%s）",
+                            stalled_rounds, round_items[-1]["status"],
+                        )
+                        # 收尾换干净上下文（不带 tool_calls 历史），模型才肯好好说话
+                        reply, _ = await self._finalize_without_tools(
+                            user_content, round_items
+                        )
+                        break
+                    continue  # 3d) 工具结果已放回上下文，进入下一轮让 LLM 总结或继续调用
                 # 4) LLM 直接给出最终回复：跳出循环
                 reply = response.content
                 break
@@ -418,6 +440,84 @@ class AgentRuntime:
             self.memory.remember(session_id, content)
         except Exception:  # noqa: BLE001 - 记忆写入是旁路，失败跳过该条
             logger.warning("记忆写入失败，跳过该条", exc_info=True)
+
+    async def _finalize_without_tools(
+        self, user_content: str, round_items: list[dict]
+    ) -> tuple[str, str | None]:
+        """连续无产出时收尾：用干净上下文请模型说一句话，失败则退结构化文案。
+
+        为什么不复用原 messages：那段历史里有 `assistant + tool_calls` 和 tool 消息，
+        模型读到就会顺着往下写工具调用——服务端还会要求回传 `reasoning_content`
+        （缺了 400，补了又可能把 `<｜｜ invoke ...｜｜>` 这类特殊 token 当正文吐出来）。
+        换成「用户问了什么 + 工具为什么没成」这两句，模型既不触发校验，也没有可续写的
+        工具调用样本，但依然能说人话。
+
+        也不能只给结构化文案了事：那一轮就完全没有模型内容了，用户看到的是一句系统
+        报错，而不是助手在跟自己说话。所以模型这条路径优先，结构化文案只做兜底。
+        """
+        fact = self._stall_fact(round_items)
+        probe = [
+            {
+                "role": "system",
+                "content": "你是一个助手。本轮外部工具不可用，不要编造实时数据。",
+            },
+            {"role": "user", "content": user_content},
+            {"role": "system", "content": f"【工具状态】{fact}。请向用户说明没拿到结果的原因。"},
+        ]
+        try:
+            response = await self.llm.async_generate(probe, with_tools=False)
+            content = (response.content or "").strip()
+            if content and not self._is_tool_leak(content, response):
+                return content, response.reasoning
+            if content:
+                logger.warning("收尾回复疑似泄漏工具调用语法，改用结构化文案")
+        except Exception:  # noqa: BLE001 - 收尾失败不能把整轮打成异常
+            logger.warning("收尾调用失败，改用结构化文案", exc_info=True)
+        return self._stall_reply(round_items), None
+
+    @staticmethod
+    def _stall_fact(round_items: list[dict]) -> str:
+        """把失败事实压成一句话：收尾请求与兜底文案共用同一份描述。"""
+        last = round_items[-1] if round_items else {}
+        tool_name = last.get("tool", "工具")
+        status = last.get("status", TOOL_STATUS_ERROR)
+        detail = str(last.get("result", "")).strip().replace("\n", " ").rstrip("。")
+        if len(detail) > 80:
+            detail = detail[:80] + "…"
+        retryable = "，可重试" if last.get("retryable") else ""
+        return (
+            f"连续 {MAX_STALL_ROUNDS} 轮调用都没有拿到结果，"
+            f"最近一次是 {tool_name}（{status}{retryable}）：{detail}"
+        )
+
+    @classmethod
+    def _stall_reply(cls, round_items: list[dict]) -> str:
+        """兜底文案：模型也不可用时的确定性回复。
+
+        信息必须齐：哪个工具、连续几轮、最近一次什么状态、能不能重试。
+        失败原因本来就是结构化的，不该指望模型转述。
+        """
+        last = round_items[-1] if round_items else {}
+        status = last.get("status", TOOL_STATUS_ERROR)
+        if status == TOOL_STATUS_EMPTY:
+            hint = "这不是网络故障，换个关键词通常能查到。"
+        elif last.get("retryable"):
+            hint = "属于临时故障，稍后重试通常能恢复。"
+        else:
+            hint = "这条路径暂时走不通，可以换个方式问。"
+        return f"{cls._stall_fact(round_items)}。{hint}"
+
+    @staticmethod
+    def _is_tool_leak(content: str, response: LLMResponse) -> bool:
+        """收尾回复里是否混进了工具调用语法。
+
+        deepseek-flash 的工具调用走特殊 token，一旦上下文里出现 tool_calls 样本，
+        模型就可能把调用语法当正文吐出来（形如 <｜｜ invoke name="...">）。
+        这种内容不能给用户看，宁可退回结构化文案。
+        """
+        if response.tool_calls:
+            return True
+        return "<｜｜" in content or "DSML" in content
 
     @staticmethod
     async def _execute_tool(name: str, args: dict[str, str]) -> dict:
