@@ -61,8 +61,30 @@ def test_save_persists_messages_and_traces(store):
     assert got.state == "idle"
 
 
-# ---------- context 投影与摘要点 ----------
+# ---------- 工具三态落库 ----------
 
+def test_tool_message_status_survives_roundtrip(store):
+    """tool 消息的 status 随 extra 一并落库：前端重载会话后不必再靠文案前缀猜状态。"""
+    s = store.create()
+    s.messages = [
+        {"role": "user", "content": "帮我搜一下"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "call_1", "name": "search", "arguments": '{"query": "x"}'}],
+        },
+        {
+            "role": "tool", "tool_call_id": "call_1", "name": "search",
+            "content": "没有搜到与「x」相关的内容。", "status": "empty",
+        },
+    ]
+    store.save(s)
+    got = store.get(s.session_id)
+    assert got.messages[2]["status"] == "empty"
+    assert got.messages == s.messages
+
+
+# ---------- context 投影与摘要点 ----------
 def test_context_messages_roundtrip_with_summary(store):
     """上下文投影（含摘要点）落库后可按原顺序重建，和完整历史互不覆盖。"""
     s = store.create()

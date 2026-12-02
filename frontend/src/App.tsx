@@ -185,14 +185,18 @@ export default function App() {
     seqRef.current = anchor
     startPolling(currentId)
     try {
-      const result = await api.sendMessage(currentId, content)
-      // 工具 trace 立即刷新（右侧面板无需手动刷新）
-      setTrace(result.trace)
-      storage.saveTrace(currentId, result.trace)
-      // 生成完成：以服务端消息为准刷新全量（消息/工具调用已由 runtime 写回 session）
-      const msgs = await api.getMessages(currentId)
+      await api.sendMessage(currentId, content)
+      // 生成完成：消息与 trace 都以服务端为准重取全量。
+      // 不能用 result.trace 覆盖——它只是「本轮」的工具调用，覆盖会把之前几轮的记录抹掉，
+      // 刷新页面（走全量接口）才恢复，表现为"刷新一下又有了"。
+      const [msgs, tr] = await Promise.all([
+        api.getMessages(currentId),
+        api.getTrace(currentId),
+      ])
       setMessages(msgs.messages)
       storage.saveMessages(currentId, msgs.messages)
+      setTrace(tr.trace)
+      storage.saveTrace(currentId, tr.trace)
       void refreshSessions()
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)

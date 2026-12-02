@@ -193,7 +193,59 @@ def test_execute_tool_timeout_returns_error(monkeypatch):
     )
     assert result["status"] == "error"
     assert "超时" in result["result"]
+    # 超时是暂时性失败，允许上层重试
+    assert result["retryable"] is True
     assert result["duration_ms"] < 1000  # 不是等满 10s
+
+
+def test_execute_tool_keeps_tool_result_status(monkeypatch):
+    """handler 返回 ToolResult 时，状态/可重试性原样透传，不被统一记成 success。"""
+    import agent.runtime as runtime_mod
+    from agent.tools.base import TOOL_REGISTRY, Tool, ToolResult
+
+    async def _empty(query: str) -> ToolResult:
+        return ToolResult("没有搜到相关内容", "empty")
+
+    async def _failing(query: str) -> ToolResult:
+        return ToolResult("错误：联网失败", "error", retryable=True)
+
+    for name, handler in (("_empty", _empty), ("_failing", _failing)):
+        monkeypatch.setitem(
+            TOOL_REGISTRY,
+            name,
+            Tool(name=name, description="测试用工具", parameters={}, handler=handler),
+        )
+
+    empty = asyncio.run(
+        runtime_mod.AgentRuntime._execute_tool("_empty", {"query": "x"})
+    )
+    assert empty["status"] == "empty"
+    assert empty["retryable"] is False
+
+    failing = asyncio.run(
+        runtime_mod.AgentRuntime._execute_tool("_failing", {"query": "x"})
+    )
+    assert failing["status"] == "error"
+    assert failing["retryable"] is True
+
+
+def test_execute_tool_plain_str_is_success(monkeypatch):
+    """handler 返回纯 str 的旧工具无需改造，仍按 success 记。"""
+    import agent.runtime as runtime_mod
+    from agent.tools.base import TOOL_REGISTRY, Tool
+
+    async def _plain() -> str:
+        return "3"
+
+    monkeypatch.setitem(
+        TOOL_REGISTRY,
+        "_plain",
+        Tool(name="_plain", description="测试用工具", parameters={}, handler=_plain),
+    )
+    result = asyncio.run(runtime_mod.AgentRuntime._execute_tool("_plain", {}))
+    assert result["status"] == "success"
+    assert result["retryable"] is False
+    assert result["result"] == "3"
 
 
 # ---------- 存储层互斥（注入 sessions 的路径） ----------

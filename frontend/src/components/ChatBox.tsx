@@ -62,7 +62,10 @@ export function buildRenderItems(messages: ChatMessage[]): RenderItem[] {
         for (const seg of segments) {
           if (seg.type === 'tool' && seg.tool && seg.tool.id === tm.tool_call_id) {
             seg.tool.result = tm.content ?? ''
-            seg.tool.status = (tm.content ?? '').startsWith('错误') ? 'error' : 'success'
+            // 优先用 runtime 落库的三态；旧会话没有该字段时回退到旧前缀判据
+            seg.tool.status =
+              tm.status ??
+              ((tm.content ?? '').startsWith('错误') ? 'error' : 'success')
           }
         }
         i++

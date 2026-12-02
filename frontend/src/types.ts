@@ -21,6 +21,8 @@ export interface ChatMessage {
   name?: string
   tool_call_id?: string
   tool_calls?: ChatToolCall[]
+  // 工具结果三态：success / empty / error（runtime 落库时写入 tool 消息）
+  status?: string
   // 思考过程（⑥）：assistant 决策/总结消息落库带回，前端按时间序穿插渲染
   reasoning?: string | null
 }

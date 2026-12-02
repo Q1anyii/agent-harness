@@ -98,6 +98,30 @@ def test_send_tool_message_weather():
     assert body["trace"][0]["tool"] == "weather"
 
 
+def test_send_tool_message_marks_empty_result(monkeypatch):
+    """真实入口：搜索无命中时，trace 与历史里的状态都应是 empty，而不是成功。"""
+    import agent.tools.search as search_mod
+
+    async def _no_result(query):
+        return []
+
+    monkeypatch.setattr(search_mod, "_fetch", _no_result)
+
+    sid = client.post("/api/sessions").json()["session_id"]
+    body = client.post(
+        f"/api/sessions/{sid}/messages", json={"content": "搜索 agent 的资料"}
+    ).json()
+    item = body["trace"][0]
+    assert item["tool"] == "search"
+    assert item["status"] == "empty"
+    assert item["retryable"] is False
+
+    # 落库的 tool 消息同样带三态：前端重载后不必再靠文案前缀猜
+    msgs = client.get(f"/api/sessions/{sid}/messages").json()["messages"]
+    tool_msgs = [m for m in msgs if m["role"] == "tool"]
+    assert tool_msgs and tool_msgs[0]["status"] == "empty"
+
+
 # ---------- 历史与 trace ----------
 
 def test_messages_history_persists():

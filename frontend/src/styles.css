@@ -266,6 +266,13 @@ body {
   background: #fff3f3;
 }
 
+/* empty：工具跑完但没有结果，用黄色与"失败"的红色区分 */
+.trace-empty {
+  border-color: #ff7d00;
+  border-left-width: 3px;
+  background: #fff7e8;
+}
+
 .trace-head {
   display: flex;
   align-items: center;
@@ -287,6 +294,11 @@ body {
 .trace-status-error {
   background: #ffece8;
   color: #f53f3f;
+}
+
+.trace-status-empty {
+  background: #fff3e8;
+  color: #ff7d00;
 }
 
 .trace-duration {
@@ -366,6 +378,12 @@ body {
   background: #fff3f3;
 }
 
+/* empty：工具正常跑完但没有结果（不是故障，用琥珀色区别于失败的红色） */
+.tool-card-empty {
+  border-left-color: #ff7d00;
+  background: #fff7e8;
+}
+
 .tool-card-head {
   display: flex;
   align-items: center;
@@ -392,6 +410,11 @@ body {
 .tool-card-status-error {
   background: #ffece8;
   color: #f53f3f;
+}
+
+.tool-card-status-empty {
+  background: #fff3e8;
+  color: #ff7d00;
 }
 
 .tool-card-args,

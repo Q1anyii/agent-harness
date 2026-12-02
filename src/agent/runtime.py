@@ -19,7 +19,13 @@ from agent.events import EventQueue
 from agent.llm import LLMClient, LLMResponse
 from agent.memory import MemoryExtractor, MemoryStrategy
 from agent.session import Session, SessionBusyError, SessionStore
-from agent.tools import get_all_tools, get_tool
+from agent.tools import (
+    TOOL_STATUS_ERROR,
+    TOOL_STATUS_SUCCESS,
+    ToolResult,
+    get_all_tools,
+    get_tool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -237,18 +243,22 @@ class AgentRuntime:
                             })
                         item = await self._execute_tool(call.name, call.args)
                         trace.append(item)
-                        # 工具结果事件：与 tool_call 同 id 配对
+                        # 工具结果事件：与 tool_call 同 id 配对；status 三态透传给前端
                         if self.queue:
                             self.queue.publish(session.session_id, {
                                 "type": "tool_result", "id": tc["id"],
                                 "name": call.name, "result": item["result"],
                                 "status": item["status"], "duration_ms": item["duration_ms"],
                             })
+                        # tool 消息带上 status：写入历史后，前端重载会话也能直接读状态，
+                        # 不必再靠 content 的前缀猜（_to_openai_messages 是白名单构造，
+                        # 该字段不会污染发给模型的 OpenAI 请求）
                         tool_msg = {
                             "role": "tool",
                             "tool_call_id": tc["id"],
                             "name": call.name,
                             "content": item["result"],
+                            "status": item["status"],
                         }
                         messages.append(tool_msg)
                         history_messages.append(tool_msg)
@@ -411,33 +421,45 @@ class AgentRuntime:
 
     @staticmethod
     async def _execute_tool(name: str, args: dict[str, str]) -> dict:
-        """执行单个工具：异常兜底 + 超时兜底 + 耗时记录（handler 为 async，直接 await）。"""
+        """执行单个工具：异常兜底 + 超时兜底 + 耗时记录（handler 为 async，直接 await）。
+
+        返回 status 三态之一：success / empty / error。
+        handler 返回 str 时按 success 处理；返回 ToolResult 时按其自带状态，
+        这样"没查到"（empty）不会被记成成功或失败。
+        """
         start = time.perf_counter()
+        retryable = False
         tool = get_tool(name)
         try:
             if tool is None:
-                result, status = f"错误：未知工具「{name}」", "error"
+                result, status = f"错误：未知工具「{name}」", TOOL_STATUS_ERROR
             else:
                 # 工具 handler 是 async 函数，**args 展开参数字典后 await 调用；
                 # wait_for 兜住"工具实现卡死"（联网接口无响应等），超时转 error result
                 raw = await asyncio.wait_for(
                     tool.handler(**args), timeout=TOOL_TIMEOUT_SECONDS
                 )
-                result, status = str(raw), "success"
+                if isinstance(raw, ToolResult):
+                    result, status, retryable = raw.content, raw.status, raw.retryable
+                else:
+                    result, status = str(raw), TOOL_STATUS_SUCCESS
         except asyncio.TimeoutError:
+            # 超时是暂时性失败：同参数再试一次有意义
             result, status = (
-                f"错误：工具执行超时（超过 {TOOL_TIMEOUT_SECONDS:g}s）", "error"
+                f"错误：工具执行超时（超过 {TOOL_TIMEOUT_SECONDS:g}s）", TOOL_STATUS_ERROR
             )
+            retryable = True
         except TypeError as e:
-            # 参数不匹配（缺参/多参/类型错）→ 记 error，不阻断循环
-            result, status = f"错误：工具参数不匹配：{e}", "error"
+            # 参数不匹配（缺参/多参/类型错）→ 记 error，不阻断循环；换参数才有意义
+            result, status = f"错误：工具参数不匹配：{e}", TOOL_STATUS_ERROR
         except Exception as e:  # noqa: BLE001 - 工具级兜底，不阻断循环
-            result, status = f"错误：{type(e).__name__}: {e}", "error"
+            result, status = f"错误：{type(e).__name__}: {e}", TOOL_STATUS_ERROR
         duration_ms = round((time.perf_counter() - start) * 1000, 2)
         return {
             "tool": name,
             "args": dict(args),
             "result": result,
             "status": status,
+            "retryable": retryable,
             "duration_ms": duration_ms,
         }
