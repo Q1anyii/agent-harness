@@ -8,14 +8,14 @@ A self-implementation agent harness project.
 
 ## 功能
 
-- **主循环**：接收输入 → 判断直接回复/调用工具 → 调用工具 → 继续/终止（单次问答轮次上限 8）
-- **工具注册**：name / description / 参数 Schema（JSON Schema）；内置 `calculator`（安全求值）、`search`（联网 DuckDuckGo）、`weather`（联网 wttr.in）、`todo`（待办 add/list/done）
+- **主循环**：接收输入 → 判断直接回复/调用工具 → 调用工具 → 继续/终止（单次问答轮次上限 8；连续 2 轮工具全部无产出即止损收尾）
+- **工具注册**：name / description / 参数 Schema（JSON Schema）；工具结果三态（`success` / `empty` / `error`，失败带 `retryable`）；内置 `calculator`（安全求值）、`search`（联网 Bing）、`weather`（联网 wttr.in）、`todo`（待办 add/list/done）
 - **LLM 输出解析**：思考/工具调用/最终答案三类；默认 MockLLM（规则式），可选 DeepSeekLLM 真实接入（`LLM_BACKEND=deepseek`，OpenAI-compatible 工具调用）
 - **session 管理**：多会话隔离、可续聊、删除会话、列表空自动建默认会话、会话忙保护（存储层 CAS 原子抢占，HTTP 409；同会话 8 并发实测 1 放行 + 7 拒绝，见 `scripts/probe_session_concurrency.py`）
-- **context 管理**：轮次上限、短期记忆、追问路由；**窗口裁剪已实现**（token 估算 + `trim_messages`，上限 16k）+ 长期记忆召回；summary 摘要压缩待实现
+- **context 管理**：轮次上限、短期记忆、追问路由；**窗口裁剪已实现**（token 估算 + `trim_messages`，上限 16k）+ 长期记忆召回；summary 摘要压缩待实现（摘要点消费链路已就绪，缺生成）
 - **流式输出**：思考过程 / 工具调用 / 回复增量事件（`/api/.../events` 轮询）；前端 AI 消息块化渲染（思考可折叠 + 工具卡内嵌 + Markdown + 打字机）
 - **存储抽象**：`SessionStore` 抽象（内存 / SQLite 双实现），会话 / 消息 / trace 可落库持久化（`SESSION_STORE=sqlite`）
-- **健壮性**：工具级异常兜底（含联网工具网络失败兜底）+ **工具执行超时**（`asyncio.wait_for` 默认 10s，超时转 error 结果回给 LLM）+ **记忆链路异常隔离**（召回 / 提取 / 写入失败均降级，不阻断回复与历史写回）+ 工具调用 trace（工具名/参数/结果/耗时）+ **全局中间件**（请求计时 / 未捕获异常 500 兜底不泄露堆栈 / 请求日志入库）
+- **健壮性**：工具结果三态与失败分类（网络/超时/解析失败 → `error` 并标 `retryable`，空结果 → `empty`，不再一律按成功处理）+ 同轮多调用并发执行（`todo` 等写副作用工具串行）+ **工具执行超时**（`asyncio.wait_for` 默认 10s；内层 HTTP 超时 6s，保证超时分类能生效）+ **无进展止损**（连续 2 轮工具全部无产出即收尾：剥离 `tool_calls`、保留纯文本历史请模型说话，模型不可用才退结构化文案）+ **记忆链路异常隔离**（召回 / 提取 / 写入失败均降级，不阻断回复与历史写回）+ 工具调用 trace（工具名/参数/结果/状态/耗时）+ **全局中间件**（请求计时 / 未捕获异常 500 兜底不泄露堆栈 / 请求日志入库）
 
 详细实现见 [docs/系统设计.md](docs/系统设计.md)。
 
@@ -47,7 +47,7 @@ npm run dev   # 5173 端口，Vite proxy 将 /api 转发到 127.0.0.1:8000
 
 契约导出：`.venv/Scripts/python.exe scripts/export_api.py` → `api.json`（OpenAPI 3.0.3）。
 
-测试：`.venv/Scripts/python.exe -m pytest`（185 passed，实测 2026-11-21；联网工具与真实 LLM 路径通过 monkeypatch 离线验证）。
+测试：`.venv/Scripts/python.exe -m pytest`（212 passed，实测 2026-12-03；联网工具与真实 LLM 路径通过 monkeypatch 离线验证）。
 
 并发互斥端到端探针：`.venv/Scripts/python.exe scripts/probe_session_concurrency.py --rounds 5`（真实 HTTP，同会话 8 并发断言 200×1 + 409×7，需 `.env` DeepSeek 配置）；`--mode inline` 为零 token 确定性模式（慢 LLM 直测存储层 CAS）。实测报告归档 `docs/measurements/`。
 

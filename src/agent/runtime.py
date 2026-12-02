@@ -13,6 +13,8 @@ from agent.constants import (
     MAX_ROUNDS,
     MAX_STALL_ROUNDS,
     MEMORY_RECALL_K,
+    STALL_HISTORY_MESSAGES,
+    TOOL_SERIAL_NAMES,
     TOOL_TIMEOUT_SECONDS,
 )
 from agent.context import build_system_prompt, trim_messages
@@ -202,13 +204,27 @@ class AgentRuntime:
             # 2) 最多循环 max_rounds 轮：每轮让 LLM 决策"直接回复 or 调用工具"
             last_reasoning: str | None = None
             stalled_rounds = 0  # 连续「本轮工具全部无产出」的轮数（无进展检测）
+            round_items: list[dict] = []  # 最近一轮的工具结果（无进展判定用）
+            attempts: list[dict] = []  # 跨轮累计的工具尝试（收尾时让模型看到试过什么）
             reply = ""
             for _ in range(self.max_rounds):
+                # 2a) 上一轮已判定无进展：本轮不再请求工具，换「纯文本历史 + 本轮问题 +
+                #     失败事实」请模型把话说清楚。判断放在循环顶部而非工具执行后，
+                #     收尾就是一次普通请求，不额外多打一次 LLM，也不占 tool 轮次。
+                if stalled_rounds >= MAX_STALL_ROUNDS:
+                    # 复用请求视图（已裁剪、字段受控）；_plain_history 会重建 dict，
+                    # reasoning / status 等扩展字段不会带进收尾请求。
+                    reply = await self._finalize_in_loop(
+                        messages, user_content, round_items, attempts
+                    )
+                    if reply is None:  # 模型给不出干净回复 → 确定性文案兜底
+                        reply = self._stall_reply(round_items, attempts)
+                    break
                 response: LLMResponse = await self.llm.async_generate(messages)
                 # 记录本轮思考过程：最终回复消息会带上最后一轮的 reasoning（落库供前端穿插渲染）
                 if response.reasoning:
                     last_reasoning = response.reasoning
-                # 2a) 思考过程事件：LLM 返回 reasoning 时实时入队（⑥ 前端显示思考过程）
+                # 2b) 思考过程事件：LLM 返回 reasoning 时实时入队（⑥ 前端显示思考过程）
                 if self.queue and response.reasoning:
                     self.queue.publish(session.session_id, {
                         "type": "reasoning", "content": response.reasoning,
@@ -236,19 +252,37 @@ class AgentRuntime:
                     history_messages.append(decision)
                     context_messages.append(decision)
 
-                    # 3b) 逐条执行工具：结果以 tool 消息回填，tool_call_id 必须与决策消息中的 id 同源
-                    #     （"订单号"：API 靠它把结果挂到那一次调用上，zip 保证一一对应）。
-                    round_items: list[dict] = []
-                    for call, tc in zip(response.tool_calls, decision["tool_calls"]):
-                        # 工具调用事件（② 前端 AI 消息块内的工具子组件）
+                    # 3b) 并发执行工具：一次决策里的多个调用同时发（总耗时取 max 而非求和）。
+                    #     gather 的返回列表与入参同序，回填后 trace / round_items 仍是声明顺序
+                    #     （_stall_fact 依赖 round_items[-1] 是「最后一个声明」而非「最快完成」）。
+                    #     有写副作用的工具（todo）仍串行：同轮 add/done 并行会丢先后语义。
+                    calls = list(response.tool_calls)
+                    # 工具调用事件先一次性发（② 前端 AI 消息块内的工具子组件）
+                    for call, tc in zip(calls, decision["tool_calls"]):
                         if self.queue:
                             self.queue.publish(session.session_id, {
                                 "type": "tool_call", "id": tc["id"],
                                 "name": call.name, "args": call.args,
                             })
-                        item = await self._execute_tool(call.name, call.args)
+
+                    round_items = [{} for _ in calls]
+                    parallel_idx = [
+                        i for i, c in enumerate(calls) if c.name not in TOOL_SERIAL_NAMES
+                    ]
+                    if parallel_idx:
+                        done = await asyncio.gather(*[
+                            self._execute_tool(calls[i].name, calls[i].args)
+                            for i in parallel_idx
+                        ])
+                        for i, item in zip(parallel_idx, done):
+                            round_items[i] = item
+                    for i, call in enumerate(calls):
+                        if call.name in TOOL_SERIAL_NAMES:
+                            round_items[i] = await self._execute_tool(call.name, call.args)
+
+                    # 3b-2) 按声明顺序回填：trace / 事件 / tool 消息共用同一顺序，与完成先后无关
+                    for call, tc, item in zip(calls, decision["tool_calls"], round_items):
                         trace.append(item)
-                        round_items.append(item)
                         # 工具结果事件：与 tool_call 同 id 配对；status 三态透传给前端
                         if self.queue:
                             self.queue.publish(session.session_id, {
@@ -273,19 +307,15 @@ class AgentRuntime:
                     # 3c) 无进展检测：本轮工具全部 empty/error 记一次停滞，任一出结果就归零。
                     #     连续 MAX_STALL_ROUNDS 轮没有产出，说明这条路走不通，
                     #     继续转下去只会把 token 和上下文烧在同一件无果的事上。
+                    attempts.extend(round_items)
                     all_barren = all(i["status"] != TOOL_STATUS_SUCCESS for i in round_items)
                     stalled_rounds = stalled_rounds + 1 if all_barren else 0
                     if stalled_rounds >= MAX_STALL_ROUNDS:
                         logger.info(
-                            "连续 %d 轮工具无产出，停止重试（最后状态：%s）",
+                            "连续 %d 轮工具无产出，下一轮转为无工具收尾（最后状态：%s）",
                             stalled_rounds, round_items[-1]["status"],
                         )
-                        # 收尾换干净上下文（不带 tool_calls 历史），模型才肯好好说话
-                        reply, _ = await self._finalize_without_tools(
-                            user_content, round_items
-                        )
-                        break
-                    continue  # 3d) 工具结果已放回上下文，进入下一轮让 LLM 总结或继续调用
+                    continue  # 3d) 工具结果已放回上下文，进入下一轮（或循环顶部的收尾分支）
                 # 4) LLM 直接给出最终回复：跳出循环
                 reply = response.content
                 break
@@ -441,60 +471,131 @@ class AgentRuntime:
         except Exception:  # noqa: BLE001 - 记忆写入是旁路，失败跳过该条
             logger.warning("记忆写入失败，跳过该条", exc_info=True)
 
-    async def _finalize_without_tools(
-        self, user_content: str, round_items: list[dict]
-    ) -> tuple[str, str | None]:
-        """连续无产出时收尾：用干净上下文请模型说一句话，失败则退结构化文案。
+    async def _finalize_in_loop(
+        self,
+        request_messages: list[dict],
+        user_content: str,
+        round_items: list[dict],
+        attempts: list[dict] | None = None,
+    ) -> str | None:
+        """无进展收尾：带纯文本历史请模型说一句话；失败或泄漏返回 None（调用方退文案）。
 
-        为什么不复用原 messages：那段历史里有 `assistant + tool_calls` 和 tool 消息，
-        模型读到就会顺着往下写工具调用——服务端还会要求回传 `reasoning_content`
-        （缺了 400，补了又可能把 `<｜｜ invoke ...｜｜>` 这类特殊 token 当正文吐出来）。
-        换成「用户问了什么 + 工具为什么没成」这两句，模型既不触发校验，也没有可续写的
-        工具调用样本，但依然能说人话。
+        为什么不能把请求视图原样再发一次：那段历史里有 `assistant + tool_calls` 与
+        tool 消息，模型会顺着往下写调用语法（`<｜｜ invoke ...｜｜>`），服务端还会要求
+        回传 `reasoning_content`（缺了 400，补了又可能把特殊 token 当正文吐出来）。
+        剥掉工具痕迹、只留已完成轮次的纯文本对话，既保住多轮指代（"那南昌呢"），
+        又没有可续写的调用样本。
 
-        也不能只给结构化文案了事：那一轮就完全没有模型内容了，用户看到的是一句系统
-        报错，而不是助手在跟自己说话。所以模型这条路径优先，结构化文案只做兜底。
+        历史只取本轮 user 之前：本轮的 assistant 中间态（"我去查一下"）都挂在
+        tool_calls 决策消息上，本身就会被剥掉，模型不会以为还有个动作没做完。
+
+        也不能只给结构化文案：那一轮就完全没有模型内容了，用户看到的是一句系统报错。
+        所以模型这条路径优先，结构化文案只做兜底。
         """
-        fact = self._stall_fact(round_items)
-        probe = [
+        probe = self._build_stall_probe(request_messages, user_content, round_items, attempts)
+        try:
+            response = await self.llm.async_generate(probe, with_tools=False)
+        except Exception:  # noqa: BLE001 - 收尾失败不能把整轮打成异常
+            logger.warning("收尾调用失败，改用结构化文案", exc_info=True)
+            return None
+        content = (response.content or "").strip()
+        if not content:
+            return None
+        if self._is_tool_leak(content, response):
+            logger.warning("收尾回复疑似泄漏工具调用语法，改用结构化文案")
+            return None
+        return content
+
+    @classmethod
+    def _build_stall_probe(
+        cls,
+        request_messages: list[dict],
+        user_content: str,
+        round_items: list[dict],
+        attempts: list[dict] | None = None,
+    ) -> list[dict]:
+        """收尾请求的消息：system + 纯文本历史 + 本轮问题 + 失败事实。"""
+        return [
             {
                 "role": "system",
                 "content": "你是一个助手。本轮外部工具不可用，不要编造实时数据。",
             },
+            *cls._plain_history(request_messages),
             {"role": "user", "content": user_content},
-            {"role": "system", "content": f"【工具状态】{fact}。请向用户说明没拿到结果的原因。"},
+            {
+                "role": "system",
+                "content": f"【工具状态】{cls._stall_fact(round_items, attempts)}。请向用户说明没拿到结果的原因。",
+            },
         ]
-        try:
-            response = await self.llm.async_generate(probe, with_tools=False)
-            content = (response.content or "").strip()
-            if content and not self._is_tool_leak(content, response):
-                return content, response.reasoning
-            if content:
-                logger.warning("收尾回复疑似泄漏工具调用语法，改用结构化文案")
-        except Exception:  # noqa: BLE001 - 收尾失败不能把整轮打成异常
-            logger.warning("收尾调用失败，改用结构化文案", exc_info=True)
-        return self._stall_reply(round_items), None
 
     @staticmethod
-    def _stall_fact(round_items: list[dict]) -> str:
-        """把失败事实压成一句话：收尾请求与兜底文案共用同一份描述。"""
-        last = round_items[-1] if round_items else {}
-        tool_name = last.get("tool", "工具")
-        status = last.get("status", TOOL_STATUS_ERROR)
+    def _plain_history(request_messages: list[dict]) -> list[dict]:
+        """剥掉工具痕迹，只留本轮之前的纯文本对话（最多 STALL_HISTORY_MESSAGES 条）。
+
+        - 丢掉 tool 消息与带 tool_calls 的 assistant 决策消息：留着就是「调用样本」，
+          模型会续写，也会触发 DeepSeek 的 reasoning_content 校验；
+        - 合并相邻同角色：中间态剥掉后可能出现两个连续 user（"查天气" → "那南昌呢"）；
+        - 只取最后一条 user 之前：本轮问题由调用方单独追加，避免重复；
+        - 只重建 role/content：reasoning、status 等扩展字段一律不带。
+        """
+        last_user = max(
+            (i for i, m in enumerate(request_messages) if m.get("role") == "user"),
+            default=-1,
+        )
+        plain: list[dict] = []
+        for m in request_messages[: max(last_user, 0)]:
+            role = m.get("role")
+            if role not in ("user", "assistant") or m.get("tool_calls"):
+                continue
+            content = str(m.get("content") or "").strip()
+            if not content:
+                continue
+            if plain and plain[-1]["role"] == role:
+                plain[-1]["content"] = f"{plain[-1]['content']}\n{content}"
+            else:
+                plain.append({"role": role, "content": content})
+        return plain[-STALL_HISTORY_MESSAGES:]
+
+    @staticmethod
+    def _stall_fact(
+        round_items: list[dict], attempts: list[dict] | None = None
+    ) -> str:
+        """把失败事实压成一句话：收尾请求与兜底文案共用同一份描述。
+
+        列出的是**跨轮累计**的每次尝试（tool + 参数 + 状态），不是只报最后一条：
+        同一轮可能调了 search / weather / calculator，只说最后一个会让模型以为
+        只试过一次。结果摘要只保留最后一次，避免整句被 detail 撑爆。
+        """
+        items = attempts or round_items or [{}]
+        parts: list[str] = []
+        for it in items:
+            tool_name = it.get("tool", "工具")
+            status = it.get("status", TOOL_STATUS_ERROR)
+            args = it.get("args") or {}
+            args_text = json.dumps(args, ensure_ascii=False) if args else ""
+            if len(args_text) > 40:
+                args_text = args_text[:40] + "…"
+            retryable = "，可重试" if it.get("retryable") else ""
+            parts.append(
+                f"{tool_name}（参数 {args_text}，{status}{retryable}）"
+                if args_text
+                else f"{tool_name}（{status}{retryable}）"
+            )
+        last = items[-1]
         detail = str(last.get("result", "")).strip().replace("\n", " ").rstrip("。")
         if len(detail) > 80:
             detail = detail[:80] + "…"
-        retryable = "，可重试" if last.get("retryable") else ""
         return (
-            f"连续 {MAX_STALL_ROUNDS} 轮调用都没有拿到结果，"
-            f"最近一次是 {tool_name}（{status}{retryable}）：{detail}"
+            f"连续 {MAX_STALL_ROUNDS} 轮调用都没有拿到结果，共 {len(items)} 次尝试："
+            + " → ".join(parts)
+            + f"。最后一次返回：{detail}"
         )
 
     @classmethod
-    def _stall_reply(cls, round_items: list[dict]) -> str:
+    def _stall_reply(cls, round_items: list[dict], attempts: list[dict] | None = None) -> str:
         """兜底文案：模型也不可用时的确定性回复。
 
-        信息必须齐：哪个工具、连续几轮、最近一次什么状态、能不能重试。
+        信息必须齐：试过哪些工具、各用什么参数、连续几轮、最近一次什么状态、能不能重试。
         失败原因本来就是结构化的，不该指望模型转述。
         """
         last = round_items[-1] if round_items else {}
@@ -505,7 +606,7 @@ class AgentRuntime:
             hint = "属于临时故障，稍后重试通常能恢复。"
         else:
             hint = "这条路径暂时走不通，可以换个方式问。"
-        return f"{cls._stall_fact(round_items)}。{hint}"
+        return f"{cls._stall_fact(round_items, attempts)}。{hint}"
 
     @staticmethod
     def _is_tool_leak(content: str, response: LLMResponse) -> bool:

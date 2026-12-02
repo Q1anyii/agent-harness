@@ -571,6 +571,36 @@ def test_stall_counter_resets_on_success(monkeypatch):
     assert result.reply == "汇总完成"
 
 
+def test_stall_fact_includes_tool_args():
+    """失败事实要带调用参数：模型和用户都要知道「是用什么查的」。"""
+    from agent.tools.base import TOOL_STATUS_EMPTY
+
+    fact = AgentRuntime._stall_fact([{
+        "tool": "search", "args": {"query": "AI 资料"},
+        "status": TOOL_STATUS_EMPTY, "result": "没找到相关结果", "retryable": False,
+    }])
+    assert "连续 2 轮" in fact
+    assert "search" in fact and "AI 资料" in fact
+    assert "empty" in fact and "没找到相关结果" in fact
+    assert "共 1 次尝试" in fact
+
+
+def test_stall_fact_lists_all_attempts():
+    """跨轮累计：多次尝试都要列出来，不能只报最后一条。"""
+    from agent.tools.base import TOOL_STATUS_EMPTY, TOOL_STATUS_ERROR
+
+    items = [
+        {"tool": "search", "args": {"query": "a"}, "status": TOOL_STATUS_EMPTY, "result": "空"},
+        {"tool": "weather", "args": {"city": "南昌"}, "status": TOOL_STATUS_ERROR,
+         "retryable": True, "result": "超时"},
+    ]
+    fact = AgentRuntime._stall_fact(items, items)
+    assert "共 2 次尝试" in fact
+    assert "search" in fact and "weather" in fact
+    assert "南昌" in fact and "可重试" in fact
+    assert fact.endswith("最后一次返回：超时")
+
+
 def test_stall_reply_text_matches_status():
     """兜底文案要按状态给出不同处置：empty 换词，可重试的等，不可重试的换路。"""
     from agent.tools.base import TOOL_STATUS_EMPTY, TOOL_STATUS_ERROR
@@ -636,3 +666,68 @@ def test_stall_falls_back_when_final_call_fails(monkeypatch):
 
     assert "_broken" in result.reply
     assert "连续 2 轮调用都没有拿到结果" in result.reply
+
+
+def test_stall_final_context_keeps_plain_history(monkeypatch):
+    """收尾要带本轮之前的纯文本对话：否则「那南昌呢」没有出处；但 tool 痕迹必须剥掉。"""
+    from agent.tools.base import TOOL_STATUS_ERROR
+
+    _install_tool(monkeypatch, "_broken", TOOL_STATUS_ERROR)
+    llm = _ScriptedLLM([_call("_broken"), _call("_broken")])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+    s.messages.extend([
+        {"role": "user", "content": "北京天气怎么样"},
+        {"role": "assistant", "content": "北京今天 12℃，多云"},
+    ])
+
+    rt.run(s, "那南昌呢")
+
+    roles = [m.get("role") for m in llm.final_messages]
+    assert "tool" not in roles                                    # tool 结果一条不带
+    assert not any(m.get("tool_calls") for m in llm.final_messages)  # 调用样本一条不带
+    contents = [m.get("content") for m in llm.final_messages]
+    assert "北京天气怎么样" in contents          # 上一轮问题在，指代有出处
+    assert "北京今天 12℃，多云" in contents      # 上一轮回答在
+    user_contents = [m["content"] for m in llm.final_messages if m["role"] == "user"]
+    assert user_contents[-1] == "那南昌呢"        # 本轮问题在最后，不重复
+
+
+def test_parallel_tool_calls_run_concurrently(monkeypatch):
+    """同一轮多个调用并发执行：总耗时接近 max 而非 sum；结果仍按声明顺序回填。"""
+    import asyncio
+    import time
+
+    from agent.tools.base import TOOL_REGISTRY, Tool, ToolResult
+
+    async def slow(query: str = "") -> ToolResult:
+        await asyncio.sleep(0.12)
+        return ToolResult(f"ok:{query}")
+
+    for tool_name in ("_slow_a", "_slow_b"):
+        monkeypatch.setitem(
+            TOOL_REGISTRY,
+            tool_name,
+            Tool(
+                name=tool_name,
+                description="测试用慢工具",
+                parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+                handler=slow,
+            ),
+        )
+
+    both = LLMResponse(content=None, tool_calls=[
+        ToolCall(name="_slow_a", args={"query": "a"}),
+        ToolCall(name="_slow_b", args={"query": "b"}),
+    ])
+    llm = _ScriptedLLM([both, LLMResponse(content="好了", tool_calls=None)])
+    rt = AgentRuntime(llm=llm, max_rounds=8)
+    s = SessionManager().create()
+
+    started = time.perf_counter()
+    result = rt.run(s, "并发查两个")
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 0.20, f"两个 0.12s 工具串行需 0.24s+，实测 {elapsed:.3f}s，未并行"
+    assert [t["tool"] for t in result.trace] == ["_slow_a", "_slow_b"]  # 保持声明顺序
+    assert result.reply == "好了"

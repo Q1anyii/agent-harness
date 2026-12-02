@@ -8,6 +8,9 @@ from __future__ import annotations
 
 # ---- Agent 循环 ----
 MAX_ROUNDS = 8  # 单次问答最多工具调用轮次
+MAX_STALL_ROUNDS = 2  # 连续几轮工具全部无产出（empty/error）就判定无进展，停止重试
+STALL_HISTORY_MESSAGES = 6  # 收尾请求携带的纯文本历史条数上限（剥掉 tool_calls 后约 3 轮问答）
+TOOL_SERIAL_NAMES = ("todo",)  # 有写副作用的工具：同轮多次调用必须串行，并行会丢失先后语义
 
 # ---- 上下文窗口 ----
 MAX_CONTEXT_TOKENS = 16000  # 估算 token 预算上限（DeepSeek 窗口 64K 级，中文低估约翻倍，留安全边际）
@@ -32,7 +35,6 @@ LLM_TIMEOUT_SECONDS = 60.0  # LLM 客户端超时
 # 工具层永远抛不出"请求超时（可重试）"，超时分类形同虚设。
 HTTP_TIMEOUT_SECONDS = 6.0  # 联网工具请求超时
 TOOL_TIMEOUT_SECONDS = 10.0  # 单个工具执行总超时（asyncio.wait_for 兜底，防工具实现卡死整轮）
-MAX_STALL_ROUNDS = 2  # 连续几轮工具全部无产出（empty/error）就判定无进展，停止重试
 SEARCH_MAX_RESULTS = 5  # 搜索结果条数上限
 
 # ---- 存储 / 服务 ----
