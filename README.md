@@ -47,7 +47,7 @@ npm run dev   # 5173 端口，Vite proxy 将 /api 转发到 127.0.0.1:8000
 
 契约导出：`.venv/Scripts/python.exe scripts/export_api.py` → `api.json`（OpenAPI 3.0.3）。
 
-测试：`.venv/Scripts/python.exe -m pytest`（212 passed，实测 2026-12-03；联网工具与真实 LLM 路径通过 monkeypatch 离线验证）。
+测试：`.venv/Scripts/python.exe -m pytest`（213 passed，实测 2026-12-03；联网工具与真实 LLM 路径通过 monkeypatch 离线验证）。
 
 并发互斥端到端探针：`.venv/Scripts/python.exe scripts/probe_session_concurrency.py --rounds 5`（真实 HTTP，同会话 8 并发断言 200×1 + 409×7，需 `.env` DeepSeek 配置）；`--mode inline` 为零 token 确定性模式（慢 LLM 直测存储层 CAS）。实测报告归档 `docs/measurements/`。
 

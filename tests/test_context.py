@@ -18,16 +18,18 @@ def test_estimate_tokens_basic():
 
 # ---------- system prompt ----------
 
-def test_build_system_prompt_contains_tools_and_time():
-    prompt = build_system_prompt(["calculator", "weather"], now="2026-11-05T12:00:00+08:00")
-    assert "calculator" in prompt and "weather" in prompt
+def test_build_system_prompt_has_constraints_and_time():
+    prompt = build_system_prompt(now="2026-11-05T12:00:00+08:00")
+    assert "不要凭空编造" in prompt
+    assert "如实说明错误" in prompt
     assert "2026-11-05T12:00:00" in prompt
-    assert "工具" in prompt
 
 
-def test_build_system_prompt_no_tools():
-    prompt = build_system_prompt([])
-    assert "（无）" in prompt
+def test_build_system_prompt_has_no_tool_list():
+    """工具清单由请求的 tools 参数承载；system 里不能再列一遍，否则收尾无法复用。"""
+    prompt = build_system_prompt()
+    assert "可用工具" not in prompt
+    assert "calculator" not in prompt
 
 
 # ---------- 窗口裁剪：边界 ----------

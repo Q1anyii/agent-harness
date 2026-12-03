@@ -28,19 +28,20 @@ def estimate_tokens(text: str | None) -> int:
     return max(1, len(text) // CHARS_PER_TOKEN)
 
 
-def build_system_prompt(tool_names: list[str], now: str | None = None) -> str:
-    """构造会话级 system prompt：角色、能力边界、工具使用约定、当前时间。
+def build_system_prompt(now: str | None = None) -> str:
+    """构造会话级 system prompt：角色、行为约束、当前时间。
 
-    tool_names：可用工具名列表（决定 LLM 可调用范围）；
+    不放工具清单：可用工具由请求的 `tools` 参数（JSON Schema）承载，system 里再列
+    一遍是重复，也会让 system 与注册表耦合。解耦后 system 可以整体复用——包括收尾
+    请求（见 runtime `_build_stall_probe`），不会因为提到工具名而诱导模型续写调用。
+
     now：当前时间（真实 LLM 无内置时钟，显式告知辅助时效判断）。
     """
     if now is None:
         now = datetime.now(timezone.utc).isoformat()
-    tools = "、".join(tool_names) if tool_names else "（无）"
     return (
         "你是 agent-harness 的 AI 助手。\n"
-        f"可用工具：{tools}。当用户请求需要实时数据或计算时，优先调用对应工具，"
-        "不要凭空编造结果。\n"
+        "当用户请求需要实时数据或计算时，优先调用对应工具，不要凭空编造结果。\n"
         "调用工具后，根据工具返回结果组织最终回复；若工具执行失败，如实说明错误。\n"
         f"当前时间：{now}"
     )

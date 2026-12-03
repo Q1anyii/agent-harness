@@ -585,6 +585,24 @@ def test_stall_fact_includes_tool_args():
     assert "共 1 次尝试" in fact
 
 
+def test_stall_probe_reuses_session_system(monkeypatch):
+    """收尾复用会话 system：当前时间还在，只追加一句「本轮工具不可用」。"""
+    from agent.tools.base import TOOL_STATUS_ERROR
+
+    system = "你是 agent-harness 的 AI 助手。\n当前时间：2026-12-03T06:00:00+00:00"
+    probe = AgentRuntime._build_stall_probe(
+        [{"role": "system", "content": system}],
+        "那南昌呢",
+        [{"tool": "search", "args": {"query": "南昌"}, "status": TOOL_STATUS_ERROR,
+          "result": "超时", "retryable": True}],
+    )
+    head = probe[0]["content"]
+    assert head.startswith("你是 agent-harness 的 AI 助手")
+    assert "当前时间：2026-12-03T06:00:00" in head
+    assert "【本轮】外部工具不可用" in head
+    assert "可用工具" not in head
+
+
 def test_stall_fact_lists_all_attempts():
     """跨轮累计：多次尝试都要列出来，不能只报最后一条。"""
     from agent.tools.base import TOOL_STATUS_EMPTY, TOOL_STATUS_ERROR

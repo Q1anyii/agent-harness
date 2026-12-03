@@ -27,7 +27,6 @@ from agent.tools import (
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     ToolResult,
-    get_all_tools,
     get_tool,
 )
 
@@ -112,11 +111,10 @@ class AgentRuntime:
         # 完整历史是持久化与前端展示的真相源，不做裁剪；只复制列表，不污染原列表。
         history_messages: list[dict] = list(session.messages)
         history_messages.append({"role": "user", "content": user_content})
-        # system prompt：会话开始时构造一次（含可用工具与当前时间），之后复用
+        # system prompt：会话开始时构造一次（行为约束 + 当前时间），之后复用。
+        # 工具清单不写进 system——它由请求的 tools 参数承载（见 build_system_prompt）。
         if not session.system_prompt:
-            session.system_prompt = build_system_prompt(
-                [t.name for t in get_all_tools()]
-            )
+            session.system_prompt = build_system_prompt()
         system = session.system_prompt
         # 长期记忆召回（⑦）：以当前提问为 query 检索 top-k 相关记忆，
         # 拼入"本次请求"的 system（动态段，不写回缓存的 session.system_prompt）。
@@ -514,11 +512,19 @@ class AgentRuntime:
         round_items: list[dict],
         attempts: list[dict] | None = None,
     ) -> list[dict]:
-        """收尾请求的消息：system + 纯文本历史 + 本轮问题 + 失败事实。"""
+        """收尾请求：复用会话 system（行为约束、当前时间、长期记忆）+ 纯文本历史。
+
+        复用 system 的前提是它不再列工具清单（见 context.build_system_prompt）：
+        否则等于在收尾时提醒模型「你还有工具」，诱导它续写调用。只在末尾追加
+        一句「本轮工具不可用」，明确这一轮的边界。
+        """
+        # 约定：request_messages[0] 是 system——_build_context 构造时第一条就是它，
+        # trim_messages 又会把全部 system 提到最前（system_msgs + kept）。
+        base_system = str(request_messages[0].get("content") or "")
         return [
             {
                 "role": "system",
-                "content": "你是一个助手。本轮外部工具不可用，不要编造实时数据。",
+                "content": f"{base_system}\n\n【本轮】外部工具不可用，不要编造实时数据。",
             },
             *cls._plain_history(request_messages),
             {"role": "user", "content": user_content},
