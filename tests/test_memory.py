@@ -67,26 +67,28 @@ def test_forget_clears_session():
 
 
 def test_runtime_qa_persisted_to_memory():
-    """runtime 接入闭环：一轮 QA 后记忆落库一条，下一轮可被召回进 system。"""
+    """runtime 接入闭环：一轮 QA 后记忆落库一条，下一轮可被召回进本轮末尾 system。"""
     mem = BM25Memory()
     rt = AgentRuntime(llm=_FakeLLM(), memory=mem)
     s = Session(session_id="s1", created_at="t")
     rt.run(s, "南昌天气如何")
     # QA 已落库
     assert len(mem.recall("天气", k=5, session_id="s1")) == 1
-    # 下一轮 build_messages 时，相关记忆被召回并拼入本次 system（动态段）
+    # 下一轮 build_messages 时，相关记忆被召回并作为本轮末尾 system 追加（不污染开头 system）
     s2 = Session(session_id="s1", created_at="t")
     msgs = rt._build_messages(s2, "南昌天气如何")
-    assert "【长期记忆" in msgs[0]["content"]
-    assert "南昌" in msgs[0]["content"]
+    assert msgs[-1]["role"] == "system"
+    assert "【长期记忆" in msgs[-1]["content"]
+    assert "南昌" in msgs[-1]["content"]
+    assert "【长期记忆" not in msgs[0]["content"]
 
 
 def test_runtime_without_memory_no_recall():
-    """未配置记忆：system 不含记忆段（默认行为，兼容既有测试）。"""
+    """未配置记忆：消息里不含记忆段（默认行为，兼容既有测试）。"""
     rt = AgentRuntime(llm=_FakeLLM())
     s = Session(session_id="s1", created_at="t")
     msgs = rt._build_messages(s, "南昌天气如何")
-    assert "【长期记忆" not in msgs[0]["content"]
+    assert not any("【长期记忆" in str(m.get("content")) for m in msgs)
 
 
 # ---- LLM 提取落库（⑦ 落库层改造，对齐 mem0 P0/P1/P2）----

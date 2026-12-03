@@ -7,10 +7,18 @@
   "message_forms": [
     {
       "case": "system",
-      "note": "会话级固定提示词，每轮只有一条且在最前；本项目在 session.system_prompt 首次构造后复用。",
+      "note": "会话级固定提示词，每轮一条且在最前；纯静态（不含工具清单、不含当前时间），首次构造后缓存在 session.system_prompt 复用。",
       "raw": {
         "role": "system",
-        "content": "你是助手，可用工具：calculator / search / todo / weather。当前时间 2026-11-07。"
+        "content": "你是 agent-harness 的 AI 助手。\n当用户请求需要实时数据或计算时，优先调用对应工具，不要凭空编造结果。\n调用工具后，根据工具返回结果组织最终回复；若工具执行失败，如实说明错误。"
+      }
+    },
+    {
+      "case": "system_tail",
+      "note": "本轮现场信息，位于最后一条 user 之后；当前时间 + 长期记忆召回，每轮可能不同，不写回会话。",
+      "raw": {
+        "role": "system",
+        "content": "当前时间：2026-12-03T07:30:00+00:00\n\n【长期记忆】…"
       }
     },
     {

@@ -412,14 +412,19 @@ def test_summary_point_is_context_anchor():
     runtime = AgentRuntime(llm=MockLLM())
     llm_messages = runtime._build_messages(s, "那南昌呢")
 
-    # 摘要作为 system 动态段注入，摘要点之前的旧投影不再进入 LLM
-    assert "摘要：用户之前在北京" in llm_messages[0]["content"]
+    # 摘要注入末尾 system（本轮现场信息段）：开头 system 必须保持纯静态，
+    # prompt cache 的前缀才不会被"摘要每轮变化"打穿；摘要点之前的旧投影不进入 LLM
+    assert "摘要：用户之前在北京" in llm_messages[-1]["content"]
+    assert "摘要" not in llm_messages[0]["content"]
     assert all(
         "摘要点之前的旧投影" not in str(m.get("content"))
         for m in llm_messages[1:]
     )
     assert any(m.get("content") == "最近的问题" for m in llm_messages[1:])
-    assert llm_messages[-1]["content"] == "那南昌呢"
+    # 末尾是本轮现场信息（时间 + 记忆段），user 问题紧挨在它前面
+    assert llm_messages[-1]["role"] == "system"
+    assert "当前时间" in llm_messages[-1]["content"]
+    assert llm_messages[-2]["content"] == "那南昌呢"
     # 完整 transcript 没有被摘要改写
     assert s.messages[0]["content"] == "旧 transcript 里的问题"
 
@@ -586,21 +591,27 @@ def test_stall_fact_includes_tool_args():
 
 
 def test_stall_probe_reuses_session_system(monkeypatch):
-    """收尾复用会话 system：当前时间还在，只追加一句「本轮工具不可用」。"""
+    """收尾复用会话 system：开头是静态约束，时间与本轮说明在末尾 system。"""
     from agent.tools.base import TOOL_STATUS_ERROR
 
-    system = "你是 agent-harness 的 AI 助手。\n当前时间：2026-12-03T06:00:00+00:00"
+    system = "你是 agent-harness 的 AI 助手。\n不要凭空编造结果。"
     probe = AgentRuntime._build_stall_probe(
-        [{"role": "system", "content": system}],
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "北京天气怎么样"},
+            {"role": "assistant", "content": "北京今天 12℃"},
+            {"role": "user", "content": "那南昌呢"},
+            {"role": "system", "content": "当前时间：2026-12-03T06:00:00+00:00"},
+        ],
         "那南昌呢",
         [{"tool": "search", "args": {"query": "南昌"}, "status": TOOL_STATUS_ERROR,
           "result": "超时", "retryable": True}],
     )
-    head = probe[0]["content"]
-    assert head.startswith("你是 agent-harness 的 AI 助手")
-    assert "当前时间：2026-12-03T06:00:00" in head
-    assert "【本轮】外部工具不可用" in head
-    assert "可用工具" not in head
+    assert probe[0]["content"] == system
+    assert "可用工具" not in probe[0]["content"]
+    assert "当前时间：2026-12-03T06:00:00" in probe[-1]["content"]
+    assert "【本轮】外部工具不可用" in probe[-1]["content"]
+    assert "北京今天 12℃" in [m["content"] for m in probe]
 
 
 def test_stall_fact_lists_all_attempts():

@@ -97,7 +97,7 @@ docker compose up -d --build
 **状态：已实现（⑦ 长期记忆）。**
 
 - **召回时机**：每轮提问时，runtime 以本轮 user 消息为 query，经 `BM25Memory` 召回 top-k（默认 10）历史事实，随本轮请求交给 LLM；命中条目的 `access_count` 递增，按 `decay_factor^access_count` 乘法衰减抑制热门记忆霸榜
-- **放置方式**：拼在 system 之后、以「【长期记忆（历史问答，仅供参考）】」段注入本次上下文，**不写回** `session.system_prompt`（静态 base 不被污染）
+- **放置方式**：作为最后一条 user 之后的末尾 system 段追加（与「当前时间」合并，「【长期记忆（历史问答，仅供参考）】」），**不写回** `session.system_prompt`；开头 system 纯静态，prompt cache 前缀才能命中
 - **落库时机与管线**：每轮 QA 完成后经 `MemoryExtractor`（对齐 mem0/Mitta 写入管线）由 LLM 从「已有记忆 + 最近消息 + 本轮 QA」提取自包含事实、md5 去重后逐条落库；指代（如"那南昌呢"承接上文）在提取阶段消解；解析失败降级为原始 QA 单条；**LLM 调用失败 / 召回失败 / 写入失败一律降级跳过**（记忆是弱一致性的附属功能，任何一环出问题都不影响本轮回复返回与历史写回）
 
 实现：`src/agent/memory.py` 提供插件化 `MemoryStrategy` 抽象 + `BM25Memory`（Okapi BM25 k1=1.5/b=0.75，CJK 单字+英文按词切分）；当前为内存实现，未来可换 SQLite / 向量库。详见 [docs/系统设计.md](docs/系统设计.md) 与 `docs/devlog/`。

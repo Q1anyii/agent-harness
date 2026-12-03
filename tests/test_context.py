@@ -18,18 +18,19 @@ def test_estimate_tokens_basic():
 
 # ---------- system prompt ----------
 
-def test_build_system_prompt_has_constraints_and_time():
-    prompt = build_system_prompt(now="2026-11-05T12:00:00+08:00")
+def test_build_system_prompt_has_constraints():
+    prompt = build_system_prompt()
     assert "不要凭空编造" in prompt
     assert "如实说明错误" in prompt
-    assert "2026-11-05T12:00:00" in prompt
 
 
-def test_build_system_prompt_has_no_tool_list():
-    """工具清单由请求的 tools 参数承载；system 里不能再列一遍，否则收尾无法复用。"""
+def test_build_system_prompt_is_static():
+    """system 必须纯静态：不含工具清单，也不含当前时间，否则 prompt cache 前缀每轮失效。"""
     prompt = build_system_prompt()
     assert "可用工具" not in prompt
     assert "calculator" not in prompt
+    assert "当前时间" not in prompt
+    assert build_system_prompt() == prompt
 
 
 # ---------- 窗口裁剪：边界 ----------

@@ -11,8 +11,6 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from agent.constants import CHARS_PER_TOKEN
 
 
@@ -28,22 +26,17 @@ def estimate_tokens(text: str | None) -> int:
     return max(1, len(text) // CHARS_PER_TOKEN)
 
 
-def build_system_prompt(now: str | None = None) -> str:
-    """构造会话级 system prompt：角色、行为约束、当前时间。
+def build_system_prompt() -> str:
+    """构造会话级 system prompt：角色 + 行为约束。
 
-    不放工具清单：可用工具由请求的 `tools` 参数（JSON Schema）承载，system 里再列
-    一遍是重复，也会让 system 与注册表耦合。解耦后 system 可以整体复用——包括收尾
-    请求（见 runtime `_build_stall_probe`），不会因为提到工具名而诱导模型续写调用。
-
-    now：当前时间（真实 LLM 无内置时钟，显式告知辅助时效判断）。
+    纯静态：不含工具清单，也不含当前时间——两者都会让开头 system 不再稳定，
+    prompt cache 前缀随之每轮失效。工具 schema 由请求的 `tools` 参数承载；
+    时间作为「本轮现场信息」拼在最后一条 user 之后（见 runtime `_build_context`）。
     """
-    if now is None:
-        now = datetime.now(timezone.utc).isoformat()
     return (
         "你是 agent-harness 的 AI 助手。\n"
         "当用户请求需要实时数据或计算时，优先调用对应工具，不要凭空编造结果。\n"
-        "调用工具后，根据工具返回结果组织最终回复；若工具执行失败，如实说明错误。\n"
-        f"当前时间：{now}"
+        "调用工具后，根据工具返回结果组织最终回复；若工具执行失败，如实说明错误。"
     )
 
 

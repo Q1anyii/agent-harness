@@ -7,6 +7,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from agent.constants import (
     MAX_CONTEXT_TOKENS,
@@ -97,8 +98,8 @@ class AgentRuntime:
     ) -> tuple[list[dict], list[dict], list[dict]]:
         """构造三份消息，职责隔离：
 
-        - ``request_messages``：system + 长期记忆 + 持久化上下文投影 + 本轮 user，
-          经窗口裁剪，只发给 LLM；
+        - ``request_messages``：静态 system + 持久化上下文投影 + 本轮 user
+          + 末尾 system（当前时间 + 长期记忆），经窗口裁剪，只发给 LLM；
         - ``history_messages``：完整历史 + 本轮 user，不含 system，写回
           ``session.messages`` 并落库（前端展示/审计的真相源）；
         - ``persisted_context``：裁剪后的 LLM 上下文投影（含 last_summary 摘要点），
@@ -111,14 +112,18 @@ class AgentRuntime:
         # 完整历史是持久化与前端展示的真相源，不做裁剪；只复制列表，不污染原列表。
         history_messages: list[dict] = list(session.messages)
         history_messages.append({"role": "user", "content": user_content})
-        # system prompt：会话开始时构造一次（行为约束 + 当前时间），之后复用。
-        # 工具清单不写进 system——它由请求的 tools 参数承载（见 build_system_prompt）。
+        # system prompt：会话开始时构造一次（纯静态：角色 + 行为约束），之后复用。
+        # 工具清单不写进 system——它由请求的 tools 参数承载；当前时间也不写进，
+        # 拼在本轮末尾 system（见下方 tail_parts）。
         if not session.system_prompt:
             session.system_prompt = build_system_prompt()
         system = session.system_prompt
-        # 长期记忆召回（⑦）：以当前提问为 query 检索 top-k 相关记忆，
-        # 拼入"本次请求"的 system（动态段，不写回缓存的 session.system_prompt）。
+        # 长期记忆召回（⑦）：以当前提问为 query 检索 top-k。
+        # 作为**本轮末尾**的 system 段追加（trim 之后），不拼进开头 system：
+        # 开头 system 保持稳定，prompt cache 的前缀才能命中；记忆是「本轮参考」，
+        # 生命周期只有这一轮，也不该写回 session.system_prompt。
         # 短期窗口裁掉的历史信息可经此召回，形成"短期窗口 + 长期记忆"闭环。
+        memory_text = ""
         if self.memory:
             try:
                 hits = self.memory.recall(
@@ -129,7 +134,7 @@ class AgentRuntime:
                 hits = []
             if hits:
                 memories_text = "\n".join(f"- {e.content}" for e in hits)
-                system += "\n\n【长期记忆（历史问答，仅供参考）】\n" + memories_text
+                memory_text = "【长期记忆（历史问答，仅供参考）】\n" + memories_text
 
         # 上下文投影优先；旧会话没有投影时用完整历史初始化（只读，真正回写发生在
         # async_run 正常收尾时）。摘要点之前的内容不再进入后续请求。
@@ -142,14 +147,11 @@ class AgentRuntime:
             (i for i, m in enumerate(context_source) if m.get("is_summary")),
             default=-1,
         )
+        summary_text = ""
         if last_summary >= 0:
             summary_msg = context_source[last_summary]
             context_source = context_source[last_summary + 1:]
             summary_text = str(summary_msg.get("content") or "")
-            if summary_text:
-                # 摘要作为 system 的动态段注入，而不是塞成第二条 system 消息：
-                # OpenAI 兼容接口对多 system 的兼容性不一致，合并最稳。
-                system += "\n\n【历史摘要（上下文压缩，供参考）】\n" + summary_text
         else:
             summary_msg = None
         # 投影里只允许普通消息；role=system 仅作为摘要点存在，已合并进 system。
@@ -165,6 +167,17 @@ class AgentRuntime:
         # 上下文膨胀压缩：只裁剪请求视图，不裁剪完整 history；最新 user 无条件保留。
         request_messages = trim_messages(
             request_messages, self.max_context_tokens
+        )
+        # 本轮现场信息：时间 + 记忆段，追加在最后一条 user 之后。
+        # 开头 system 保持纯静态（角色 + 约束），prompt cache 前缀才不会每轮失效；
+        # 时间也不再写进 system_prompt 缓存——真实 LLM 无内置时钟，每轮显式给。
+        tail_parts = [f"当前时间：{datetime.now(timezone.utc).isoformat()}"]
+        if summary_text:
+            tail_parts.append("【历史摘要（上下文压缩，供参考）】\n" + summary_text)
+        if memory_text:
+            tail_parts.append(memory_text)
+        request_messages.append(
+            {"role": "system", "content": "\n\n".join(tail_parts)}
         )
         # 持久化投影保留摘要点（它不进入 LLM 的逐条消息列表），普通消息取请求视图的裁剪结果。
         persisted_context = (
@@ -515,23 +528,30 @@ class AgentRuntime:
         """收尾请求：复用会话 system（行为约束、当前时间、长期记忆）+ 纯文本历史。
 
         复用 system 的前提是它不再列工具清单（见 context.build_system_prompt）：
-        否则等于在收尾时提醒模型「你还有工具」，诱导它续写调用。只在末尾追加
-        一句「本轮工具不可用」，明确这一轮的边界。
+        否则等于在收尾时提醒模型「你还有工具」，诱导它续写调用。
+
+        结构：会话 system（由 `_plain_history` 从历史里带出）+ 纯文本历史 +
+        本轮问题 + 末尾 system（记忆段 + 本轮工具不可用 + 失败事实）。末尾这条
+        与本轮问题同生命周期，不写回会话。
         """
-        # 约定：request_messages[0] 是 system——_build_context 构造时第一条就是它，
-        # trim_messages 又会把全部 system 提到最前（system_msgs + kept）。
-        base_system = str(request_messages[0].get("content") or "")
+        last_user = max(
+            (i for i, m in enumerate(request_messages) if m.get("role") == "user"),
+            default=-1,
+        )
+        # 记忆段在最后一条 user 之后（_build_context 追加），这里取出来并入末尾 system
+        tail_parts = [
+            str(m.get("content") or "")
+            for m in request_messages[max(last_user, 0) + 1:]
+            if m.get("role") == "system" and str(m.get("content") or "").strip()
+        ]
+        tail_parts.append("【本轮】外部工具不可用，不要编造实时数据。")
+        tail_parts.append(
+            f"【工具状态】{cls._stall_fact(round_items, attempts)}。请向用户说明没拿到结果的原因。"
+        )
         return [
-            {
-                "role": "system",
-                "content": f"{base_system}\n\n【本轮】外部工具不可用，不要编造实时数据。",
-            },
             *cls._plain_history(request_messages),
             {"role": "user", "content": user_content},
-            {
-                "role": "system",
-                "content": f"【工具状态】{cls._stall_fact(round_items, attempts)}。请向用户说明没拿到结果的原因。",
-            },
+            {"role": "system", "content": "\n\n".join(tail_parts)},
         ]
 
     @staticmethod
@@ -540,6 +560,7 @@ class AgentRuntime:
 
         - 丢掉 tool 消息与带 tool_calls 的 assistant 决策消息：留着就是「调用样本」，
           模型会续写，也会触发 DeepSeek 的 reasoning_content 校验；
+        - 保留 system（会话约束）：它在最后一条 user 之前，是收尾唯一该继承的「规则」；
         - 合并相邻同角色：中间态剥掉后可能出现两个连续 user（"查天气" → "那南昌呢"）；
         - 只取最后一条 user 之前：本轮问题由调用方单独追加，避免重复；
         - 只重建 role/content：reasoning、status 等扩展字段一律不带。
@@ -551,7 +572,7 @@ class AgentRuntime:
         plain: list[dict] = []
         for m in request_messages[: max(last_user, 0)]:
             role = m.get("role")
-            if role not in ("user", "assistant") or m.get("tool_calls"):
+            if role not in ("user", "assistant", "system") or m.get("tool_calls"):
                 continue
             content = str(m.get("content") or "").strip()
             if not content:
@@ -560,6 +581,9 @@ class AgentRuntime:
                 plain[-1]["content"] = f"{plain[-1]['content']}\n{content}"
             else:
                 plain.append({"role": role, "content": content})
+        # 截断时保留开头的 system：它是会话约束，不能被「最近 N 条」挤掉
+        if plain and plain[0]["role"] == "system":
+            return plain[:1] + plain[1:][-(STALL_HISTORY_MESSAGES - 1):]
         return plain[-STALL_HISTORY_MESSAGES:]
 
     @staticmethod
